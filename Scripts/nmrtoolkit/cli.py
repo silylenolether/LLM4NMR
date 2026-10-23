@@ -1,0 +1,188 @@
+"""Small command interface; every output operation creates a new destination."""
+import argparse
+import csv
+from datetime import datetime, timezone
+from pathlib import Path
+import re
+import sys
+import numpy as np
+from .models import Spectrum1D
+from .storage import read_json, write_json, save_spectrum, load_spectrum, versions
+
+
+def _new_directory(path):
+    path = Path(path).resolve()
+    path.mkdir(parents=True, exist_ok=False)
+    return path
+
+
+def _csv(path, rows):
+    if not rows:
+        return
+    keys = list(dict.fromkeys(k for row in rows for k in row))
+    with Path(path).open("x", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=keys)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _savefig(fig, path):
+    import matplotlib.pyplot as plt
+    if Path(path).exists():
+        raise FileExistsError(path)
+    fig.savefig(path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
+def run_processing(recipe_path, output=None, run_id=None):
+    from .reading import inspect_jdf
+    recipe_path = Path(recipe_path).resolve()
+    recipe = read_json(recipe_path)
+    if recipe.get("excluded", False):
+        raise ValueError("This acquisition is excluded: " + recipe.get("exclusion_reason", "not specified"))
+    source = (recipe_path.parent / recipe["source"]).resolve()
+    # A filename is an identifier, not proof of correct sampling.
+    if "CL-022-090926-1Col11to12" in source.name:
+        raise ValueError("This acquisition was withdrawn as incorrectly sampled; excluded from toolkit processing")
+    inspect_jdf(source)  # Fail before creating a run if the file cannot be decoded.
+    mode = recipe["mode"]
+    if mode not in ("1d", "cosy"):
+        raise ValueError("Supported processing modes: 1d, cosy. Raw HSQC is not supported.")
+    if mode == "1d":
+        from .processing import process_1d as processor
+    else:
+        from .cosy import process_cosy as processor
+    name = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        raise ValueError("Run name may contain only letters, numbers, underscore, and hyphen")
+    destination = _new_directory(output or recipe_path.parent / "runs" / source.stem / name)
+    write_json(destination / "recipe.json", recipe)
+    try:
+        spectrum, intermediates = processor(source, recipe["processing"])
+        spectrum.metadata.update(sample=recipe.get("sample", {}), recipe_source=str(recipe_path))
+        if recipe.get("plot_options"):
+            spectrum.metadata["display"] = recipe["plot_options"]
+        save_spectrum(destination / "spectrum.npz", spectrum)
+        write_json(destination / "processing.json", spectrum.metadata)
+        with (destination / "intermediates.npz").open("xb") as f:
+            np.savez_compressed(f, **intermediates)
+        if isinstance(spectrum, Spectrum1D):
+            with (destination / "spectrum.csv").open("x", encoding="utf-8") as f:
+                np.savetxt(f, np.column_stack([spectrum.ppm, spectrum.real, spectrum.imag]),
+                           delimiter=",", header="ppm,real_arbitrary_units,imaginary_arbitrary_units", comments="")
+        write_json(destination / "annotations.json", recipe.get("annotations", []))
+        import matplotlib
+        matplotlib.use("Agg")
+        from .plotting import plot_spectrum
+        plot_options = {k: v for k, v in recipe.get("plot_options", {}).items() if k in ("map_name", "contour_fraction")}
+        _savefig(plot_spectrum(spectrum, title=source.stem, labels=recipe.get("annotations"), **plot_options), destination / "overview.png")
+        for i, region in enumerate(recipe.get("plot_regions", [])):
+            _savefig(plot_spectrum(spectrum, region=region, labels=recipe.get("annotations"), title=f"{source.stem} | {region} ppm", **plot_options),
+                     destination / f"region_{i+1:02d}.png")
+        write_json(destination / "completed.json", {"source": str(source), "versions": versions(), "mode": mode})
+    except Exception as exc:
+        write_json(destination / "failed.json", {"error": str(exc), "type": type(exc).__name__})
+        raise
+    return destination
+
+
+def run_measurement(spectrum_path, recipe_path, output=None):
+    from .measurements import measure
+    spectrum = load_spectrum(spectrum_path)
+    if not isinstance(spectrum, Spectrum1D):
+        raise ValueError("Quantitative measurements currently require a 1D spectrum")
+    recipe = read_json(recipe_path)
+    settings = recipe.get("measurements", recipe)
+    result = measure(spectrum, settings)
+    destination = _new_directory(output or Path(spectrum_path).parent / "measurements")
+    write_json(destination / "measurements.json", result)
+    write_json(destination / "settings.json", settings)
+    for key in ("integrals", "peaks", "couplings"):
+        rows = result.get(key, [])
+        if key == "peaks" and isinstance(rows, dict):
+            rows = rows["peaks"]
+        if isinstance(rows, list):
+            _csv(destination / f"{key}.csv", rows)
+    import matplotlib
+    matplotlib.use("Agg")
+    from .plotting import plot_fit, plot_integrals
+    if result.get("integrals"):
+        _savefig(plot_integrals(spectrum, result["integrals"]), destination / "integrals.png")
+    for i, fit in enumerate(result.get("fits", [])):
+        curves = fit["curves"]
+        components = {"baseline": np.asarray(curves["baseline"]),
+                      **{k: np.asarray(v) for k, v in curves["components"].items()}}
+        fig = plot_fit(np.asarray(curves["ppm"]), np.asarray(curves["observed"]),
+                       np.asarray(curves["fitted"]), components=components,
+                       included_mask=np.asarray(curves["included_mask"]), title=fit.get("label", "Local fit"))
+        _savefig(fig, destination / f"fit_{i+1:02d}.png")
+    return destination
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description="NMR processing, measurement and viewing for LLM4NMR")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("inspect", help="Inspect a raw JEOL acquisition without writing files")
+    p.add_argument("source", type=Path)
+    p = sub.add_parser("process", help="Process a JSON recipe into a new run directory")
+    p.add_argument("--recipe", type=Path, required=True)
+    p.add_argument("--out", type=Path)
+    p.add_argument("--run", help="Optional name for the new run")
+    p = sub.add_parser("measure", help="Measure a processed spectrum into a new directory")
+    p.add_argument("spectrum", type=Path)
+    p.add_argument("--recipe", type=Path, required=True)
+    p.add_argument("--out", type=Path)
+    p = sub.add_parser("plot", help="Export a spectrum or 1D overlay")
+    p.add_argument("spectra", nargs="+", type=Path)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--region", nargs=2, type=float)
+    p.add_argument("--annotations", type=Path)
+    p.add_argument("--map", dest="map_name")
+    p.add_argument("--contour-fraction", type=float, help="Lowest 2D contour as a fraction of the full map maximum")
+    p = sub.add_parser("view", help="Open the interactive Qt spectrum viewer")
+    p.add_argument("spectra", nargs="+", type=Path)
+    p.add_argument("--annotations", type=Path)
+    p.add_argument("--state", type=Path, help="Saved viewer session to restore")
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == "inspect":
+            import json
+            from .reading import inspect_jdf
+            from .storage import json_default
+            print(json.dumps(inspect_jdf(args.source), indent=2, default=json_default))
+        elif args.command == "process":
+            print(run_processing(args.recipe, args.out, args.run))
+        elif args.command == "measure":
+            print(run_measurement(args.spectrum, args.recipe, args.out))
+        elif args.command == "plot":
+            if args.out.exists():
+                raise FileExistsError(args.out)
+            import matplotlib
+            matplotlib.use("Agg")
+            from .plotting import plot_spectrum, overlay
+            spectra = [load_spectrum(p) for p in args.spectra]
+            labels = read_json(args.annotations) if args.annotations else None
+            if len(spectra) == 1:
+                display = spectra[0].metadata.get("display", {})
+                fig = plot_spectrum(spectra[0], region=args.region, labels=labels, map_name=args.map_name or display.get("map_name"),
+                                    contour_fraction=args.contour_fraction if args.contour_fraction is not None else display.get("contour_fraction", .02))
+            else:
+                fig = overlay(spectra, region=args.region, labels=labels)
+            _savefig(fig, args.out)
+            print(args.out.resolve())
+        elif args.command == "view":
+            from .viewer import launch
+            launch(args.spectra, annotations=read_json(args.annotations) if args.annotations else None,
+                   state_path=args.state)
+        return 0
+    except (ValueError, KeyError, OSError, TypeError, RuntimeError) as exc:
+        print(f"nmr: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

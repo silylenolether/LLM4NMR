@@ -1,0 +1,7 @@
+# Keep text history consistent across Windows and other systems.
+* text=auto eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.txt text eol=lf
+*.ps1 text eol=crlf

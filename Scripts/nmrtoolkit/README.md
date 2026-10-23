@@ -1,0 +1,168 @@
+# LLM4NMR toolkit
+
+Small independent Python tools for JEOL proton FIDs, audited magnitude-COSY
+acquisitions, measurements, figures, and an interactive spectrum viewer.
+Existing analyses are reference evidence only; none of their scripts are imported.
+
+In the full local research workspace, the validation report at
+`Scripts/nmrtoolkit_validation/REPORT.md` records the tested spectra, numerical
+checks, inspected figures, and remaining limitations. That report, the project
+spectra/recipes used in examples below, and saved viewer states are excluded from
+the code-only Git repository. See the [root README](../../README.md) for setup
+when starting from a clone.
+
+## Start here
+
+Run commands from `C:\CodexLocalProjects\LLM4NMR` in PowerShell. The project
+environment is already installed; activation is unnecessary.
+
+For the shortest start, run `.\Scripts\open_nmr_viewer.ps1`. It opens the
+validated reference at the useful 1.9–4.6 ppm region, with labels. Pass
+`-Spectrum PATH_TO_SPECTRUM.npz` to open another processed spectrum.
+
+```powershell
+.\.venv\Scripts\python.exe -m nmrtoolkit --help
+.\.venv\Scripts\python.exe -m nmrtoolkit inspect RawSpectra\CL-000-092426-gammalactone_PROTON-2-1.jdf
+
+# Open the validated reference with its labels.
+$spectrum = 'Analysis\CL-000\Toolkit\runs\CL-000-092426-gammalactone_PROTON-2-1\validated\spectrum.npz'
+$labels = 'Analysis\CL-000\Toolkit\runs\CL-000-092426-gammalactone_PROTON-2-1\validated\annotations.json'
+.\.venv\Scripts\python.exe -m nmrtoolkit view $spectrum --annotations $labels
+```
+
+Supply several spectrum paths to `view` for 1D overlays. Use a COSY spectrum path
+alone for the 2D viewer. `--state saved_view.json` restores saved labels and display
+settings after verifying that the numerical spectra match.
+
+## Processing and measurement
+
+Six example recipes live in the reaction `Toolkit` directories:
+gamma-butyrolactone, IntendedCrude2, AqInMeOD2, OrgExtract2InMeOD, and the two
+companion COSY acquisitions. Recipe source paths are relative to the recipe file,
+so they are independent of the command's working directory.
+
+```powershell
+# Creates a fresh timestamped run; prints its directory.
+$run = .\.venv\Scripts\python.exe -m nmrtoolkit process --recipe Analysis\CL-000\Toolkit\gammalactone.json
+.\.venv\Scripts\python.exe -m nmrtoolkit measure "$run\spectrum.npz" --recipe Analysis\CL-000\Toolkit\gammalactone.json
+.\.venv\Scripts\python.exe -m nmrtoolkit plot "$run\spectrum.npz" --region 1.9 4.6 --annotations "$run\annotations.json" --out gamma_region.pdf
+```
+
+`--run NAME` names a processing run; `--out NEW_DIRECTORY` selects an explicit
+destination. Existing run directories and output files are refused, including
+viewer state files. Choose a new name to retain alternative processing choices.
+`failed.json` marks interrupted/failed processing, and `completed.json` marks a
+fully exported run. A failed run must not be treated as a completed result.
+
+Each run contains the processed spectrum, complex intermediate stages, source
+hash/acquisition metadata, complete processing recipe, dependency versions,
+annotations, and inspection figures. 1D CSV intensity is always arbitrary units;
+normalized proton counts are separate measurement columns. Measurement outputs
+include raw, baseline, and net areas, integration-background figures, sensitivity
+results, fit components/residuals, and peak tables.
+
+## Viewer controls
+
+- Use the normal toolbar to zoom, pan, return Home, move Back/Forward, or export.
+- Drag on the small overview to focus a region, or enter exact ppm limits.
+- Fit Y rescales the visible 1D region. In overlays, click legend entries to hide
+  traces; choose an area-normalization region and a vertical offset explicitly.
+- Add point labels with Text and Place/move, or use Label view to label the
+  focused region. Use the label number to edit or delete it. Save/Load retains
+  the display session, including optional confidence metadata from JSON.
+- In 2D, select a rectangle, set independent F2/F1 limits, change contour level,
+  or switch between the schedule-expanded and reconstructed maps.
+- Axes display high ppm on the left; the inverted 2D F1 axis increases downward. Changes to labels, scale,
+  or view limits never modify the numerical spectra used for measurement.
+
+The inspected COSY runs are named `validated-display`. Their recipes record
+lower contour thresholds and a starting ring-region view because strong solvent
+diagonals overwhelm the weak ring correlations at a generic 2% threshold.
+The fraction is always relative to the full map maximum and is stated on the
+figure; it stays fixed during zooming. `plot --contour-fraction NUMBER` overrides
+it explicitly. `plot_options` in a recipe supplies `map_name`,
+`contour_fraction`, and the viewer's initial `region` without changing data.
+
+Viewer normalization divides by the **raw signed regional area**, without local
+baseline subtraction. This is a display convenience, not quantitative analysis;
+use `measure` with declared baseline flanks for reported ratios. Full resolution
+is retained. Long filenames identify acquisitions; labels describe observations
+or hypotheses and do not automatically establish identity.
+
+## Recipe choices and scientific limits
+
+- `skip`, broadening in Hz, FFT size, and reference windows must be checked for
+  the acquisition. The current examples' skip of 20 is not a universal JEOL rule.
+- `phase.method` is `acme` or `manual` (`p0_deg`, `p1_deg`). Automatic phasing is
+  an initial estimate. Configured complex multiplet fits refine phase; bad fits
+  and disagreeing phase anchors fail with a review message. Anchor coordinates
+  use the final referenced ppm axis; the reference fit's center uses the raw axis.
+- Reference `kind` supports `s`, `d`, `t`, `q`, `q5`, and `dd`. `q5` is the residual
+  MeOD/DMSO **1:2:3:2:1** pattern. It is distinct from a proton quintet's binomial
+  pattern. The MeOD regression deliberately excludes ordinary methanol.
+- Optional polynomial baseline correction fits only declared quiet regions.
+  Integration needs two explicit bracketing baseline regions. Excluded overlaps
+  are recorded and plotted. Boundary sensitivity changes the integration and
+  normalization-reference windows together while retaining baseline anchors.
+- Fits use first-order Lorentzian/Voigt components and a local linear baseline.
+  J values vary unless `fixed_j` is true. Fitted model areas extrapolate tails and
+  are not interchangeable with window integrals. Fit quality is not identity
+  confirmation; overlapping or broadened lines can admit competing models.
+- COSY validates storage planes, padded rows, physical sampling times, and axis
+  signs. It keeps the grid FFT and two FISTA reconstructions with no symmetry
+  imposed. Reconstruction and zero filling do not improve native resolution.
+  Weak one-sided spots and solvent streaks are not automatically assigned.
+- Raw HSQC and other unvalidated encodings fail explicitly. Withdrawn
+  `CL-022-090926-1Col11to12` datasets are excluded from command processing.
+  Reference/unknown labels retain the project's confidence language.
+
+## Importing other processed data
+
+Construct a spectrum explicitly, then save it in the toolkit format. No old
+script, automatic guessing of axis units, or pickle object is required:
+
+```python
+import numpy as np
+from nmrtoolkit import Spectrum1D, Spectrum2D
+from nmrtoolkit.storage import save_spectrum
+
+# All axes below are ppm; observation frequencies are MHz.
+one = Spectrum1D(ppm, real + 1j*imag, obs_mhz=500.13,
+                 metadata={"source": "explicit processed array export"})
+save_spectrum("new_1d.npz", one)
+
+# HSQC rows are F1/carbon, columns F2/proton. Signed data stays signed.
+two = Spectrum2D(proton_ppm, carbon_ppm, {"processed": intensity},
+                 500.13, 125.77, "1H", "13C",
+                 metadata={"source": "vendor processed HSQC", "processing": "record actual settings here"})
+save_spectrum("new_hsqc.npz", two)
+```
+
+The constructors validate finite values, array sizes, and monotonic axes. They
+reorder descending input axes together with their data into ascending storage;
+plotting reverses the displayed axes. NPZ uses `allow_pickle=False`.
+
+## Environment and verification
+
+Python 3.12; dependency versions are pinned in the project metadata and the full
+`requirements-lock.txt`. QtAgg uses PySide6-Essentials because the bundled Python's
+Tcl/Tk initialization was unusable. Processing and headless plots do not import Qt.
+
+```powershell
+# To rebuild, supply a Python 3.12 executable; no global packages are changed.
+.\Scripts\setup_nmr.ps1 -Python 'C:\path\to\Python312\python.exe'
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe Scripts\nmrtoolkit_validation\validate_project.py
+```
+
+Tests cover numerical primitives, malformed input, real decoder fixtures,
+integrals/fits, storage, display-only state, and an actual Qt render. The project
+validation script checks saved outputs and all original-file hashes. Its checks
+are processing benchmarks, not new experiments or a chemical reassignment.
+
+Libraries: [nmrglue](https://github.com/jjhelmus/nmrglue),
+[SciPy](https://docs.scipy.org/doc/scipy/),
+[Matplotlib](https://matplotlib.org/stable/users/explain/figure/backends.html).
+The small COSY solver minimizes measured-row error plus complex L1 sparsity;
+nmrglue's NUS grid expansion is not a reconstruction solver for this acquisition.

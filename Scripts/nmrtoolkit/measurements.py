@@ -1,0 +1,354 @@
+"""Explicit 1D measurements and small local line-shape fits, without assignments.
+
+Areas are intensity * ppm. A fitted component's ``area`` is its full model area;
+``included_area`` is restricted to the measured window minus declared exclusions.
+Noise-derived peak prominence ratios and window sensitivity are not confidence
+intervals. Multiplet fits assume first-order line positions and intensities.
+"""
+from math import comb
+import numpy as np
+from scipy.optimize import least_squares
+from scipy.signal import find_peaks
+from scipy.special import voigt_profile
+
+from .models import Spectrum1D
+
+
+def _region(pair, x, name="region"):
+    bounds = np.asarray(pair, dtype=float)
+    if bounds.shape != (2,) or not np.isfinite(bounds).all():
+        raise ValueError(f"{name} needs two finite ppm bounds")
+    lo, hi = sorted(bounds)
+    if lo == hi or lo < x[0] or hi > x[-1]:
+        raise ValueError(f"{name} must have positive width within the spectrum")
+    return float(lo), float(hi)
+
+
+def _mask(x, region, exclusions=()):
+    result = (x >= region[0]) & (x <= region[1])
+    for lo, hi in exclusions:
+        result &= ~((x >= lo) & (x <= hi))
+    return result
+
+
+def _segments(region, exclusions):
+    segments = [region]
+    for elo, ehi in sorted(exclusions):
+        next_segments = []
+        for lo, hi in segments:
+            if ehi <= lo or elo >= hi:
+                next_segments.append((lo, hi))
+            else:
+                if elo > lo:
+                    next_segments.append((lo, elo))
+                if ehi < hi:
+                    next_segments.append((ehi, hi))
+        segments = next_segments
+    return segments
+
+
+def _area(x, y, region, exclusions=()):
+    """Interpolate interval edges and never bridge a declared excluded gap."""
+    total = 0.0
+    for lo, hi in _segments(region, exclusions):
+        inside = (x > lo) & (x < hi)
+        xx = np.r_[lo, x[inside], hi]
+        yy = np.r_[np.interp(lo, x, y), y[inside], np.interp(hi, x, y)]
+        total += float(np.trapezoid(yy, xx))
+    return total
+
+
+def _exclusions(config, x):
+    return [_region(r, x, "exclude_regions") for r in config.get("exclude_regions", [])]
+
+
+def _flank_baseline(x, y, region, config):
+    regions = config.get("baseline_regions")
+    if regions is None or len(regions) != 2:
+        raise ValueError("Each integral needs two explicit baseline_regions bracketing its region")
+    regions = sorted(_region(r, x, "baseline_regions") for r in regions)
+    if regions[0][1] > region[0] or regions[1][0] < region[1]:
+        raise ValueError("Baseline regions must lie outside and bracket the integration region")
+    centers, levels = [], []
+    for r in regions:
+        select = _mask(x, r)
+        if select.sum() < 3:
+            raise ValueError("Each baseline region needs at least three samples")
+        centers.append(float(np.median(x[select])))
+        levels.append(float(np.median(y[select])))
+    slope = (levels[1] - levels[0]) / (centers[1] - centers[0])
+    baseline = levels[0] + slope * (x - centers[0])
+    return baseline, {"method": "line through median flank levels", "regions": regions,
+                      "anchor_ppm": centers, "anchor_intensity": levels, "slope": slope}
+
+
+def _peak_measurements(spectrum, config):
+    x, y = spectrum.ppm, spectrum.real
+    noise_regions = [_region(r, x, "noise_regions") for r in config.get("noise_regions", [])]
+    residuals = []
+    for r in noise_regions:
+        sel = _mask(x, r)
+        if sel.sum() < 5:
+            raise ValueError("Each noise region needs at least five samples")
+        xx = x[sel] - np.mean(x[sel])
+        residuals.extend(y[sel] - np.polyval(np.polyfit(xx, y[sel], 1), xx))
+    noise = None
+    if residuals:
+        a = np.asarray(residuals)
+        noise = float(np.median(np.abs(a - np.median(a))) / 0.6744897501960817)
+    snr = float(config.get("snr", 5))
+    if snr <= 0 or not np.isfinite(snr):
+        raise ValueError("snr must be finite and positive")
+    prominence = config.get("prominence")
+    if prominence is None:
+        if noise is None or noise <= 0:
+            raise ValueError("Peak picking needs noise_regions with measurable noise, or explicit prominence")
+        prominence = snr * noise
+    prominence = float(prominence)
+    if prominence <= 0 or not np.isfinite(prominence):
+        raise ValueError("prominence must be finite and positive")
+    min_distance = float(config.get("min_distance_hz", 1))
+    if min_distance < 0 or not np.isfinite(min_distance):
+        raise ValueError("min_distance_hz must be finite and nonnegative")
+    regions = [_region(r, x) for r in config.get("regions", [[x[0], x[-1]]])]
+    allowed = np.zeros(len(x), dtype=bool)
+    for r in regions:
+        allowed |= _mask(x, r)
+    peaks, properties = find_peaks(y, prominence=prominence)
+    # Enforce spacing in physical units, including on nonuniform ppm axes.
+    candidates = sorted(zip(peaks, properties["prominences"]), key=lambda p: p[1], reverse=True)
+    kept = []
+    for index, prom in candidates:
+        if allowed[index] and all(abs(x[index] - x[k]) * spectrum.obs_mhz >= min_distance for k, _ in kept):
+            kept.append((index, prom))
+    return {"noise_std_mad": noise, "noise_regions": noise_regions,
+            "threshold_prominence": prominence, "regions": regions,
+            "method": "positive local maxima, prominence threshold; noise detrended then MAD",
+            "peaks": [{"ppm": float(x[i]), "intensity": float(y[i]),
+                       "prominence": float(p), "prominence_to_noise": float(p / noise) if noise else None}
+                      for i, p in sorted(kept)]}
+
+
+def _multiplet(multiplicity, couplings):
+    if multiplicity == "dd":
+        return np.array([(a * couplings[0] + b * couplings[1]) / 2 for a in (-1, 1) for b in (-1, 1)]), np.full(4, .25)
+    count = {"s": 1, "d": 2, "t": 3, "q": 4, "quintet": 5}[multiplicity]
+    offsets = (np.arange(count) - (count - 1) / 2) * (couplings[0] if count > 1 else 0)
+    weights = np.array([comb(count - 1, i) for i in range(count)], dtype=float)
+    return offsets, weights / weights.sum()
+
+
+def _fit(spectrum, config):
+    x, y, obs = spectrum.ppm, spectrum.real, spectrum.obs_mhz
+    region = _region(config["region"], x)
+    exclusions = _exclusions(config, x)
+    inside = _mask(x, region)
+    xx, yy = x[inside], y[inside]
+    included = _mask(xx, region, exclusions)
+    if included.sum() < 8:
+        raise ValueError("A fit needs at least eight included spectrum samples")
+    scale = float(np.max(np.abs(yy[included])))
+    if scale <= 0:
+        raise ValueError("Cannot fit a zero signal")
+    mid = np.mean(region)
+    specs = config.get("components", [])
+    if not specs:
+        raise ValueError("Each fit needs explicit components")
+    initial, lower, upper, names, components = [], [], [], [], []
+
+    def parameter(name, value, bounds):
+        value = float(value)
+        lo, hi = (float(v) for v in bounds)
+        if not np.isfinite(value) or np.isnan(lo) or np.isnan(hi) or lo >= hi or not lo <= value <= hi:
+            raise ValueError(f"Invalid starting value or bounds for {name}")
+        index = len(initial)
+        initial.append(value); lower.append(lo); upper.append(hi); names.append(name)
+        return index
+
+    seen = set()
+    for spec in specs:
+        label = spec["label"]
+        if label in seen:
+            raise ValueError("Fit component labels must be unique")
+        seen.add(label)
+        shape = spec.get("shape", "lorentzian")
+        if shape not in ("lorentzian", "voigt"):
+            raise ValueError("Supported fit shapes are lorentzian and voigt")
+        multiplicity = spec.get("multiplicity", "s")
+        if multiplicity not in ("s", "d", "t", "q", "quintet", "dd"):
+            raise ValueError("Supported multiplicities: s, d, t, q, quintet, dd")
+        n_j = 0 if multiplicity == "s" else (2 if multiplicity == "dd" else 1)
+        js = np.atleast_1d(spec.get("j_hz", [])).astype(float)
+        if len(js) != n_j or not np.isfinite(js).all() or np.any(js <= 0):
+            raise ValueError(f"{label} needs {n_j} positive j_hz values")
+        center = float(spec["center_ppm"])
+        bounds = _region(spec.get("center_bounds_ppm", region), x, "center_bounds_ppm")
+        if bounds[0] < region[0] or bounds[1] > region[1]:
+            raise ValueError("Component center bounds must lie within the fit region")
+        width = float(spec.get("fwhm_hz", 1))
+        width_bounds = spec.get("fwhm_bounds_hz", [.1, 30])
+        if min(width_bounds) <= 0:
+            raise ValueError("fwhm_bounds_hz must be positive")
+        # Seed a positive full-profile area; the fit can reduce it to zero.
+        area = float(spec.get("area", max(float(np.max(yy[included]) - np.median(yy[included])), scale * .01) * np.pi * width / (2 * obs)))
+        c = {"label": label, "shape": shape, "multiplicity": multiplicity, "fixed_j": bool(spec.get("fixed_j", False)), "initial_j": js,
+             "center": parameter(label + ".center_ppm", center, bounds),
+             "area": parameter(label + ".area_scaled", area / scale, [0, np.inf]),
+             "width": parameter(label + ".fwhm_hz", width, width_bounds)}
+        if shape == "voigt":
+            gb = spec.get("gaussian_fwhm_bounds_hz", [.1, 30])
+            if min(gb) <= 0:
+                raise ValueError("gaussian_fwhm_bounds_hz must be positive")
+            c["gaussian"] = parameter(label + ".gaussian_fwhm_hz", spec.get("gaussian_fwhm_hz", 1), gb)
+        c["j"] = []
+        if not c["fixed_j"]:
+            jb = np.asarray(spec.get("j_bounds_hz", [.1, 30]), dtype=float)
+            if jb.shape == (2,):
+                jb = np.tile(jb, (n_j, 1))
+            if jb.shape != (n_j, 2) or np.any(jb <= 0):
+                raise ValueError("j_bounds_hz needs a positive lower/upper pair or one pair per J")
+            for i, j in enumerate(js):
+                c["j"].append(parameter(f"{label}.J{i + 1}_hz", j, jb[i]))
+        components.append(c)
+    offset_index = parameter("baseline.offset", float(np.median(yy[included]) / scale), [-np.inf, np.inf])
+    slope_index = parameter("baseline.slope", 0, [-np.inf, np.inf])
+    if included.sum() <= len(initial):
+        raise ValueError("Fit needs more included samples than fitted parameters")
+
+    def evaluate(p):
+        curves = {}
+        for c in components:
+            js = p[c["j"]] if c["j"] else c["initial_j"]
+            shifts, weights = _multiplet(c["multiplicity"], js)
+            gamma = p[c["width"]] / (2 * obs)
+            line = np.zeros_like(xx)
+            for shift, weight in zip(shifts, weights):
+                delta = xx - p[c["center"]] - shift / obs
+                if c["shape"] == "voigt":
+                    sigma = p[c["gaussian"]] / (2 * np.sqrt(2 * np.log(2)) * obs)
+                    line += weight * voigt_profile(delta, sigma, gamma)
+                else:
+                    line += weight * gamma / (np.pi * (delta * delta + gamma * gamma))
+            curves[c["label"]] = p[c["area"]] * line
+        baseline = p[offset_index] + p[slope_index] * (xx - mid)
+        return baseline, curves
+
+    def residual(p):
+        baseline, curves = evaluate(p)
+        return (baseline + sum(curves.values()) - yy / scale)[included]
+
+    maximum = int(config.get("max_nfev", 2000))
+    if maximum < 1:
+        raise ValueError("max_nfev must be positive")
+    result = least_squares(residual, initial, bounds=(lower, upper), x_scale="jac", max_nfev=maximum,
+                           ftol=1e-10, xtol=1e-10, gtol=1e-10)
+    baseline, curves = evaluate(result.x)
+    baseline *= scale
+    curves = {label: curve * scale for label, curve in curves.items()}
+    fitted = baseline + sum(curves.values())
+    warnings = []
+    if not result.success:
+        warnings.append("Optimizer did not converge: " + result.message)
+    for name, value, lo, hi in zip(names, result.x, lower, upper):
+        tol = 1e-4 * (hi - lo) if np.isfinite(lo) and np.isfinite(hi) else 1e-8 * max(1, abs(value))
+        if value - lo <= tol or hi - value <= tol:
+            warnings.append(f"Parameter at or near bound: {name}")
+    if np.linalg.matrix_rank(result.jac) < len(result.x):
+        warnings.append("Rank-deficient fit: overlapping components or line parameters are not independently determined")
+    output_components = []
+    for c in components:
+        js = result.x[c["j"]] if c["j"] else c["initial_j"]
+        shifts, weights = _multiplet(c["multiplicity"], js)
+        output_components.append({"label": c["label"], "shape": c["shape"], "multiplicity": c["multiplicity"],
+            "center_ppm": float(result.x[c["center"]]), "area": float(result.x[c["area"]] * scale),
+            "included_area": _area(xx, curves[c["label"]], region, exclusions),
+            "fwhm_hz": float(result.x[c["width"]]),
+            "gaussian_fwhm_hz": float(result.x[c["gaussian"]]) if "gaussian" in c else None,
+            "width_definition": "Lorentzian FWHM; gaussian_fwhm_hz is the separate Gaussian contribution for Voigt",
+            "j_hz": js.tolist(), "fixed_j": c["fixed_j"],
+            "line_ppm": (result.x[c["center"]] + shifts / obs).tolist(), "line_weights": weights.tolist()})
+    return {"label": config.get("label", "fit"), "region": region, "exclude_regions": exclusions,
+            "components": output_components, "converged": bool(result.success), "message": result.message,
+            "evaluations": result.nfev, "rms": float(np.sqrt(np.mean((yy - fitted)[included] ** 2))),
+            "normalized_rms": float(np.sqrt(np.mean((yy - fitted)[included] ** 2)) / scale),
+            "warnings": warnings, "area_units": "intensity * ppm; component area extrapolates the full model",
+            "assumptions": "first-order fixed line weights; positive absorptive components; linear baseline; J optimized unless fixed_j",
+            "curves": {"ppm": xx, "observed": yy, "baseline": baseline, "fitted": fitted,
+                       "residual": yy - fitted, "components": curves, "included_mask": included}}
+
+
+def measure(spectrum, recipe):
+    """Measure a Spectrum1D using explicit region/peak/fit configuration.
+
+    Integral entries require a label, region and two exterior baseline_regions.
+    normalization={"reference": label, "protons": n} scales net areas to H.
+    Boundary sensitivity expands/shrinks both ends and remeasures the reference
+    for each variation; exclusions and baseline anchors remain fixed.
+    """
+    if not isinstance(spectrum, Spectrum1D):
+        raise TypeError("1D measurements require Spectrum1D")
+    x, y = spectrum.ppm, spectrum.real
+    output = {"peaks": None, "integrals": [], "normalization": None, "couplings": [], "fits": [], "warnings": []}
+    if recipe.get("peaks") is not None:
+        output["peaks"] = _peak_measurements(spectrum, recipe["peaks"])
+    delta = float(recipe.get("boundary_shift_ppm", .004))
+    if delta < 0 or not np.isfinite(delta):
+        raise ValueError("boundary_shift_ppm must be finite and nonnegative")
+    labels = set()
+    for spec in recipe.get("integrals", []):
+        label = spec["label"]
+        if label in labels:
+            raise ValueError("Integral labels must be unique")
+        labels.add(label)
+        region = _region(spec["region"], x)
+        exclusions = _exclusions(spec, x)
+        if not _segments(region, exclusions):
+            raise ValueError(f"Integral {label} is completely excluded")
+        baseline, baseline_info = _flank_baseline(x, y, region, spec)
+        protons = spec.get("protons")
+        if protons is not None and (not np.isfinite(protons) or protons <= 0):
+            raise ValueError("protons must be finite and positive")
+        raw, background = _area(x, y, region, exclusions), _area(x, baseline, region, exclusions)
+        variations = []
+        for shift in (-delta, 0., delta):
+            lo, hi = region[0] - shift, region[1] + shift
+            if lo >= hi or lo < x[0] or hi > x[-1] or not _segments((lo, hi), exclusions):
+                variations.append({"boundary_shift_ppm": shift, "net_area": None, "warning": "Variation leaves axis, collapses, or is fully excluded"})
+            else:
+                variations.append({"boundary_shift_ppm": shift, "net_area": _area(x, y - baseline, (lo, hi), exclusions)})
+        result = {"label": label, "region": region, "exclude_regions": exclusions, "protons": protons,
+                  "raw_area": raw, "baseline_area": background, "net_area": raw - background,
+                  "area_per_proton": (raw - background) / protons if protons else None,
+                  "baseline": baseline_info, "sensitivity": variations, "area_units": "intensity * ppm"}
+        output["integrals"].append(result)
+        if raw - background <= 0:
+            output["warnings"].append(f"Nonpositive net integral: {label}")
+    norm = recipe.get("normalization")
+    if norm is not None:
+        refs = [r for r in output["integrals"] if r["label"] == norm["reference"]]
+        if not refs:
+            raise ValueError("Normalization reference must name an integral")
+        ref = refs[0]
+        protons = float(norm.get("protons", ref["protons"] or 0))
+        if protons <= 0 or not np.isfinite(protons) or ref["net_area"] <= 0:
+            raise ValueError("Normalization needs positive reference area and proton count")
+        factor = protons / ref["net_area"]
+        output["normalization"] = {"reference": ref["label"], "protons": protons, "factor": factor,
+                                    "sensitivity": "All integration windows and reference change together; baseline anchors fixed"}
+        for item in output["integrals"]:
+            item["normalized_H"] = item["net_area"] * factor
+            item["molecule_ratio_to_reference"] = item["normalized_H"] / item["protons"] if item["protons"] else None
+            for var, ref_var in zip(item["sensitivity"], ref["sensitivity"]):
+                denom = ref_var["net_area"]
+                var["normalized_H"] = var["net_area"] / denom * protons if var["net_area"] is not None and denom is not None and denom > 0 else None
+    for spec in recipe.get("couplings", []):
+        positions = np.sort(np.asarray(spec["peaks_ppm"], dtype=float))
+        if positions.ndim != 1 or len(positions) < 2 or not np.isfinite(positions).all() or np.any(np.diff(positions) <= 0):
+            raise ValueError("Coupling spacings need at least two distinct finite peak positions")
+        if positions[0] < x[0] or positions[-1] > x[-1]:
+            raise ValueError("Coupling peak positions must lie on the spectrum axis")
+        output["couplings"].append({"label": spec.get("label", "line spacings"), "peaks_ppm": positions,
+                                    "adjacent_spacings_hz": np.diff(positions) * spectrum.obs_mhz,
+                                    "interpretation": "Apparent line spacings; not automatically coupling constants"})
+    output["fits"] = [_fit(spectrum, f) for f in recipe.get("fits", [])]
+    return output

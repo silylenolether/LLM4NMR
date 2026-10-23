@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm4nmr-toolkit"
+version = "0.1.0"
+description = "Small, inspectable NMR toolkit for LLM4NMR"
+requires-python = ">=3.12"
+dependencies = ["numpy==2.5.3", "scipy==1.18.1", "nmrglue==0.12", "matplotlib==3.11.2", "PySide6-Essentials==6.11.2", "markdownify==1.2.0"]
+
+[project.optional-dependencies]
+test = ["pytest==9.1.1"]
+
+[project.scripts]
+nmr = "nmrtoolkit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["Scripts"]
+include = ["nmrtoolkit*", "SignalsAPI*"]
+exclude = ["nmrtoolkit_validation*", "SignalsAPI.tests*", "SignalsAPI.validation*", "SignalsAPI.output*", "SignalsAPI.reference*"]
+namespaces = false
+
+[tool.pytest.ini_options]
+testpaths = ["Scripts/nmrtoolkit_tests", "Scripts/SignalsAPI/tests"]
