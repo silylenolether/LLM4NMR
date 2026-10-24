@@ -118,7 +118,7 @@ def retrieve_experiment(name_or_eid, output_root, *, mode=NOTES, owner=None,
                 result = load_snapshot(candidate.parent)
                 result.reused = True
                 return result
-    inventory = client.inspect_experiment(experiment["eid"], max_items=max_items)
+    inventory = client._inspect_resolved_experiment(experiment, max_items=max_items)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     folder = output_root / f"{safe_name(experiment['name'])}_{experiment['eid'].split(':')[-1][:8]}_{timestamp}"
     folder.mkdir(parents=True, exist_ok=False)

@@ -84,6 +84,26 @@ def test_fit_overlap_recovers_triplet_coupling_and_component_areas():
     json.dumps(result, default=json_default, allow_nan=False)
 
 
+def test_proton_quintet_fit_recovers_binomial_weights_area_and_coupling():
+    x = np.linspace(1.8, 2.2, 3001)
+    center, area, coupling, width = 2.013, 1.7, 7.4, 1.2
+    y = .2 + .4 * (x - 2)
+    for offset, weight in zip([-2, -1, 0, 1, 2], [1, 4, 6, 4, 1]):
+        y += lorentz(x, center + offset * coupling / 500, area * weight / 16, width)
+    fit = measure(Spectrum1D(x, y, 500), {"fits": [{"region": [1.85, 2.15],
+        "components": [{"label": "proton quintet", "center_ppm": 2.01,
+                        "multiplicity": "quintet", "j_hz": [7.],
+                        "j_bounds_hz": [5., 10.], "fwhm_hz": 1.}]}]})["fits"][0]
+    component = fit["components"][0]
+    assert fit["converged"] and not fit["warnings"]
+    assert fit["rms"] < 1e-7
+    assert component["center_ppm"] == pytest.approx(center, abs=1e-7)
+    assert component["area"] == pytest.approx(area, rel=1e-5)
+    assert component["j_hz"] == pytest.approx([coupling], abs=1e-4)
+    assert component["fwhm_hz"] == pytest.approx(width, rel=1e-4)
+    np.testing.assert_array_equal(component["line_weights"], np.array([1, 4, 6, 4, 1]) / 16)
+
+
 def test_voigt_fit_excludes_declared_contaminant_and_preserves_residuals():
     x = np.linspace(0.8, 1.2, 4001)
     sigma = 1.5 / (2 * np.sqrt(2 * np.log(2)) * 500)
@@ -130,7 +150,18 @@ def test_nonconvergence_is_reported():
     ({"normalization": {"reference": "missing", "protons": 1}}, "reference"),
     ({"boundary_shift_ppm": -1}, "boundary_shift"),
     ({"fits": [{"region": [1, 2], "components": [{"label": "x", "center_ppm": 1.5, "multiplicity": "t"}]}]}, "j_hz"),
+    ({"fits": [{"region": [1, 2], "components": [{"label": "x", "center_ppm": 1.5,
+                "multiplicity": "q5", "j_hz": [1.7]}]}]}, "Supported multiplicities"),
     ({"fits": [{"region": [1, 2], "exclude_regions": [[1, 2]], "components": []}]}, "samples"),
+    ({"integral": []}, "Unknown measurement"),
+    ({"integrals": [{"label": "x", "region": [1, 2], "baseline_regions": [[.2, .5], [2.5, 2.8]],
+                     "proton": 2}]}, "Unknown integral"),
+    ({"peaks": {"noise_region": [[.1, .2]]}}, "Unknown peaks"),
+    ({"normalization": {"reference": "x", "H": 2}}, "Unknown normalization"),
+    ({"couplings": [{"peaks": [1, 1.1]}]}, "Unknown coupling"),
+    ({"fits": [{"region": [1, 2], "component": []}]}, "Unknown fit"),
+    ({"fits": [{"region": [1, 2], "components": [{"label": "x", "center_ppm": 1.5,
+                "area_bounds": [0, 1]}]}]}, "Unknown fit component"),
 ])
 def test_invalid_measurement_requests_fail_clearly(recipe, match):
     x = np.linspace(0, 3, 3001)

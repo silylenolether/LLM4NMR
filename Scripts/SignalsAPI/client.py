@@ -36,7 +36,7 @@ class AmbiguousExperimentError(SignalsError):
 
 
 def load_key():
-    """Environment override, then Windows-encrypted key, then local .env fallback."""
+    """Environment override, then the Windows-encrypted key file."""
     key = os.environ.get("SIGNALS_API_KEY", "").strip()
     if key:
         return key
@@ -52,14 +52,6 @@ def load_key():
         if result.returncode or not result.stdout.strip():
             raise SignalsError("Cannot decrypt the saved key under this Windows account; set SIGNALS_API_KEY.")
         return result.stdout.strip()
-    dotenv = API_DIR / ".env"
-    if dotenv.exists():
-        for line in dotenv.read_text(encoding="utf-8-sig").splitlines():
-            name, separator, value = line.partition("=")
-            if separator and name.strip() in {"SIGNALS_API_KEY", "signal_key"}:
-                key = value.strip().strip("\"'")
-                if key:
-                    return key
     raise SignalsError("Set SIGNALS_API_KEY or provision a key with protect_signals_key.ps1.")
 
 
@@ -241,6 +233,11 @@ class SignalsClient:
     def inspect_experiment(self, name_or_eid, *, owner=None, max_items=200):
         """Metadata and ordered inventory only. No content exports or PDF downloads."""
         experiment = self.get_experiment(name_or_eid, owner=owner)
+        return self._inspect_resolved_experiment(experiment, max_items=max_items)
+
+    def _inspect_resolved_experiment(self, experiment, *, max_items=200):
+        """Collect inventory using an already resolved and validated experiment."""
+        experiment = dict(experiment)
         metadata = experiment.pop("metadata")
         items, failures, raw_children = [], [], []
         queue, seen, truncated = [(experiment["eid"], None)], set(), False

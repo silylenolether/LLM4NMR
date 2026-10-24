@@ -15,10 +15,8 @@ Import `SignalsAPI` after the editable install. There is no separate API environ
 
 1. Process environment variable `SIGNALS_API_KEY`.
 2. `Scripts/SignalsAPI/.secrets/signals-api-key.dpapi`, decrypted under the owning Windows account.
-3. `Scripts/SignalsAPI/.env` fallback (`SIGNALS_API_KEY` or legacy `signal_key`) when the encrypted-file route is unavailable.
 
-An existing encrypted key that fails to decrypt raises an error; it does not silently select another key.
-Preserve `.secrets/` and `.env` during code cleanup; they are ignored by version control. Use `protect_signals_key.ps1` when provisioning/replacing the encrypted key; it does not update `.env`.
+An encrypted key that fails to decrypt raises an error. Preserve `.secrets/` during code cleanup; it is ignored by version control. Use `protect_signals_key.ps1` to provision or replace the encrypted key.
 Never copy key values into code, output manifests, command history or chat, and never log request headers.
 The client restricts saved credentials to the Stanford API origin and blocks redirects.
 

@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 
 from nmrtoolkit.models import Spectrum1D, Spectrum2D
-from nmrtoolkit.plotting import plot_spectrum, overlay, plot_fit, plot_integrals, normalization_factors, spectrum_name
+from nmrtoolkit.plotting import (plot_spectrum, overlay, plot_fit, plot_integrals, normalization_factors,
+                                 report_spectrum, spectrum_name)
 from nmrtoolkit.measurements import measure
 
 
@@ -33,6 +34,26 @@ def test_normalized_overlay_preserves_values_and_physical_area():
         normalization_factors([Spectrum1D(x, -y, 500)], [2, 3])
     with pytest.raises(ValueError, match="within"):
         normalization_factors([first], [-1, 3])
+
+
+def test_report_spectrum_scales_to_named_reference_and_marks_clipping():
+    x = np.linspace(0, 8, 8001)
+    y = 4 * np.exp(-((x - 3.77) / .01)**2) + 10 * np.exp(-((x - 7.26) / .01)**2) + np.exp(-((x - 1.2) / .02)**2)
+    spectrum = Spectrum1D(x, y, 500, metadata={"name": "Crude"})
+    original = spectrum.signal.copy()
+    fig, record = report_spectrum(spectrum, [3.7, 3.8], "TMB OMe", region=[0.5, 4.5],
+                                  labels=[{"ppm": 1.2, "text": "U1"}])
+    ax = fig.axes[0]
+    assert record["reference_ppm"] == pytest.approx(3.77) and record["reference_intensity_au"] == pytest.approx(4)
+    assert not record["clipped"] and "no vertical clipping" in ax.texts[0].get_text()
+    assert ax.get_xlim() == (4.5, .5)
+    np.testing.assert_allclose(ax.lines[0].get_ydata(), y * 25)  # full data retained, reference = 100
+    assert ax.texts[1].xy[1] == pytest.approx(25)
+    _, detail = report_spectrum(spectrum, [3.7, 3.8], "TMB OMe", region=[3.5, 7.5], ymax=50)
+    assert detail["clipped"] and detail["displayed_maximum"] == pytest.approx(250)
+    np.testing.assert_array_equal(spectrum.signal, original)
+    with pytest.raises(ValueError, match="positive"):
+        report_spectrum(spectrum, [5, 6], "baseline only")
 
 
 def test_static_2d_has_negative_contours_and_correct_orientation(tmp_path):
@@ -97,3 +118,31 @@ def test_integral_plot_discloses_baseline_and_excluded_overlap(tmp_path):
             assert vertices.max() <= 1.9 or vertices.min() >= 2.0
     np.testing.assert_allclose(ax.lines[1].get_ydata(), 3 + .4 * ax.lines[1].get_xdata(), atol=1e-9)
     fig.savefig(tmp_path / "integral.png")
+
+
+@pytest.mark.parametrize("exclusions,expected", [
+    ([], [(1.205, 2.795)]),
+    ([[2.0, 2.4], [1.8, 2.1], [1.9, 2.0]], [(1.205, 1.8), (2.4, 2.795)]),
+    ([[1.7, 1.9], [1.5, 1.7]], [(1.205, 1.5), (1.9, 2.795)]),
+    ([[.9, 1.4], [2.6, 3.1], [.1, .5]], [(1.4, 2.6)]),
+], ids=["no-exclusions", "overlapping", "touching", "crossing-window-edges"])
+def test_integral_plot_area_matches_measurement_with_multiple_exclusions(exclusions, expected):
+    x = np.linspace(0, 4, 2001)
+    y = 3 + .4 * x
+    y[(x >= 1) & (x <= 3)] += 10
+    spectrum = Spectrum1D(x, y, 500)
+    result = measure(spectrum, {"integrals": [{
+        "label": "plateau", "region": [1.205, 2.795],
+        "baseline_regions": [[.2, .8], [3.2, 3.8]], "exclude_regions": exclusions}]})
+    fig = plot_integrals(spectrum, result["integrals"])
+    paths = [path for collection in fig.axes[0].collections for path in collection.get_paths()]
+    assert len(paths) == len(expected)
+    shaded_area = 0.0
+    for path, (lo, hi) in zip(paths, expected):
+        vx, vy = path.vertices.T
+        assert (vx.min(), vx.max()) == pytest.approx((lo, hi))
+        # Polygon area checks the actual shading, independently of the interval helper.
+        shaded_area += .5 * abs(np.sum(vx * np.roll(vy, -1) - np.roll(vx, -1) * vy))
+    analytic_area = 10 * sum(hi - lo for lo, hi in expected)
+    assert result["integrals"][0]["net_area"] == pytest.approx(analytic_area, abs=1e-10)
+    assert shaded_area == pytest.approx(analytic_area, abs=1e-10)

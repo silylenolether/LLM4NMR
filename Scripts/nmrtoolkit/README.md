@@ -1,15 +1,23 @@
 # LLM4NMR toolkit
 
-Small independent Python tools for JEOL proton FIDs, audited magnitude-COSY
-acquisitions, measurements, figures, and an interactive spectrum viewer.
-Existing analyses are reference evidence only; none of their scripts are imported.
+Small independent Python tools for JEOL proton FIDs, audited magnitude COSY,
+HSQC and HMBC acquisitions, measurements, figures, and an interactive spectrum viewer.
+
+For detailed numerical workflows and the division between analysis decisions
+and code, see the [¹H/2D workflow, function guide and code review](PROTON_PROCESSING.md).
+It includes a runnable [apodization comparison](PROTON_PROCESSING.md#apodization-comparison-before-selecting-a-recipe)
+before selecting 1D line broadening, with saved trials, noise/width/J/area checks
+and distinct assistant/code responsibilities.
+
+See the [2D workflow section](PROTON_PROCESSING.md#6-typical-2d-workflows-in-this-project)
+for COSY/HSQC/HMBC processing, reference choices, and correlation/strip extraction.
 
 In the full local research workspace, the validation report at
 `Scripts/nmrtoolkit_validation/REPORT.md` records the tested spectra, numerical
 checks, inspected figures, and remaining limitations. That report, the project
 spectra/recipes used in examples below, and saved viewer states are excluded from
-the code-only Git repository. See the [root README](../../README.md) for setup
-when starting from a clone.
+the code-only Git repository. Setup from a clone is under
+[Environment and verification](#environment-and-verification).
 
 ## Start here
 
@@ -31,7 +39,7 @@ $labels = 'Analysis\CL-000\Toolkit\runs\CL-000-092426-gammalactone_PROTON-2-1\va
 ```
 
 Supply several spectrum paths to `view` for 1D overlays. Use a COSY spectrum path
-alone for the 2D viewer. `--state saved_view.json` restores saved labels and display
+or an HSQC/HMBC spectrum path alone for the 2D viewer. `--state saved_view.json` restores saved labels and display
 settings after verifying that the numerical spectra match.
 
 ## Processing and measurement
@@ -47,6 +55,11 @@ $run = .\.venv\Scripts\python.exe -m nmrtoolkit process --recipe Analysis\CL-000
 .\.venv\Scripts\python.exe -m nmrtoolkit measure "$run\spectrum.npz" --recipe Analysis\CL-000\Toolkit\gammalactone.json
 .\.venv\Scripts\python.exe -m nmrtoolkit plot "$run\spectrum.npz" --region 1.9 4.6 --annotations "$run\annotations.json" --out gamma_region.pdf
 ```
+
+Recipes are checked strictly: an unknown or misspelled key at any level raises an
+error naming it. `measure` and `correlate` read the `measurements` / `correlations`
+block of a processing recipe (required there) or of a file containing only that
+block; a file with neither `mode` nor that key is read as the block itself.
 
 `--run NAME` names a processing run; `--out NEW_DIRECTORY` selects an explicit
 destination. Existing run directories and output files are refused, including
@@ -112,9 +125,40 @@ or hypotheses and do not automatically establish identity.
   signs. It keeps the grid FFT and two FISTA reconstructions with no symmetry
   imposed. Reconstruction and zero filling do not improve native resolution.
   Weak one-sided spots and solvent streaks are not automatically assigned.
-- Raw HSQC and other unvalidated encodings fail explicitly. Withdrawn
+- Audited P/N HSQC and two-plane HMBC NUS can be processed with `mode: "hsqc"`
+  or `mode: "hmbc"`. Their output is magnitude data, with explicit reference
+  shifts and preserved comparison maps. Other unvalidated encodings fail
+  explicitly. Withdrawn
   `CL-022-090926-1Col11to12` datasets are excluded from command processing.
   Reference/unknown labels retain the project's confidence language.
+
+## Report figures and Python helpers
+
+`plotting.report_spectrum` draws one continuous-axis 1D panel scaled so a named
+reference peak is 100, states that reference on the plot, and marks vertical
+clipping. Use the same reference for detail panels so they share one scale:
+
+```python
+import json
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from nmrtoolkit.plotting import report_spectrum
+from nmrtoolkit.storage import load_spectrum
+
+s = load_spectrum("processed/final/spectrum.npz")
+labels = [{"ppm": 3.767, "text": "TMB OMe"}, {"ppm": 0.911, "text": "U1"}]
+fig, axes = plt.subplots(2, 1, figsize=(14, 9), layout="constrained")
+_, full = report_spectrum(s, [3.75, 3.78], "TMB OMe", region=[-0.2, 8.2], labels=labels, ax=axes[0])
+_, detail = report_spectrum(s, [3.75, 3.78], "TMB OMe", region=[3.3, 5.2], ymax=15, ax=axes[1])
+fig.savefig("figures/overview.png", dpi=200)
+open("figures/normalization.json", "x").write(json.dumps([full, detail], indent=2))
+```
+
+Lower-level helpers for reaction scripts: `reading.parse_jdf` (raw bytes and
+nmrglue header), `cosy.find_reference_peak`, `measurements.integrate_region`,
+`measurements.flank_baseline`, `measurements.included_segments` and
+`measurements.fit_lineshape` (one `fits` entry of a measurement recipe).
 
 ## Importing other processed data
 

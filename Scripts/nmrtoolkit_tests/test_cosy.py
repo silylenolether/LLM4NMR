@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from scipy.fft import fft, ifft
-from nmrtoolkit.cosy import fista_reconstruct, _reference_peak
+from nmrtoolkit.cosy import fista_reconstruct, find_reference_peak
 
 
 def test_sparse_reconstruction_recovers_known_frequencies():
@@ -35,7 +35,7 @@ def test_reconstruction_schedule_and_reference_guards():
         fista_reconstruct(np.ones((3, 1)), np.array([0, 1, 1]), 8, .001)
     x = np.linspace(8, 6, 1001)
     y = np.exp(-((x-7.26)/.01)**2)
-    center, _ = _reference_peak(x, y, 7.26, .1)
+    center, _ = find_reference_peak(x, y, 7.26, .1)
     assert center == pytest.approx(7.26, abs=1e-5)
     with pytest.raises(ValueError, match="boundary"):
-        _reference_peak(x, y, 7.34, .04)
+        find_reference_peak(x, y, 7.34, .04)

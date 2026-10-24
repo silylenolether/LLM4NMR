@@ -7,7 +7,7 @@ name = "llm4nmr-toolkit"
 version = "0.1.0"
 description = "Small, inspectable NMR toolkit for LLM4NMR"
 requires-python = ">=3.12"
-dependencies = ["numpy==2.5.3", "scipy==1.18.1", "nmrglue==0.12", "matplotlib==3.11.2", "PySide6-Essentials==6.11.2", "markdownify==1.2.0"]
+dependencies = ["numpy==2.5.3", "scipy==1.18.1", "nmrglue==0.12", "matplotlib==3.11.2", "PySide6-Essentials==6.11.2", "markdownify==1.2.0", "beautifulsoup4==4.15.0"]
 
 [project.optional-dependencies]
 test = ["pytest==9.1.1"]

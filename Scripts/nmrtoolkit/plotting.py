@@ -6,6 +6,8 @@ backend, so the same functions work in scripts, tests, and the interactive viewe
 """
 import numpy as np
 
+from ._common import ppm_range
+from .measurements import included_segments
 from .models import Spectrum1D, Spectrum2D
 
 
@@ -64,6 +66,29 @@ def normalization_factors(spectra, region=None):
     return factors
 
 
+def visible_ylim(spectra, lo, hi, factors=None, offset=0., visible=None):
+    """Padded (bottom, top) enclosing the displayed traces in [lo, hi] ppm, or None.
+
+    Values are divided by each trace's factor and stacked by ``offset``; window
+    edges are interpolated so the limits do not depend on point spacing.
+    """
+    values = []
+    for i, s in enumerate(spectra):
+        if visible is not None and not visible[i]:
+            continue
+        factor = factors[i] if factors else 1.
+        a, b = max(lo, s.ppm[0]), min(hi, s.ppm[-1])
+        if a <= b:
+            m = (s.ppm >= a) & (s.ppm <= b)
+            values.extend((s.real[m] / factor + i * offset).tolist())
+            values.extend((np.interp([a, b], s.ppm, s.real) / factor + i * offset).tolist())
+    if not values:
+        return None
+    bottom, top = min(0., min(values)), max(values)
+    pad = max(top - bottom, abs(top) * .01, 1e-12) * .12
+    return bottom - pad, top + pad * 2
+
+
 def draw_contours(ax, spectrum, map_name, fraction, region=None, yregion=None):
     """Draw signed contours in a viewport, with threshold relative to full map.
 
@@ -101,7 +126,7 @@ def draw_contours(ax, spectrum, map_name, fraction, region=None, yregion=None):
     return artists
 
 
-def draw_labels(ax, spectra, labels, factors=None, offset=0, visible=None, map_name=None):
+def draw_labels(ax, spectra, labels, factors=None, offset=0, visible=None):
     """Labels use explicit coordinates; they do not assert a chemical assignment."""
     if not isinstance(spectra, (list, tuple)):
         spectra = [spectra]
@@ -136,7 +161,8 @@ def draw_labels(ax, spectra, labels, factors=None, offset=0, visible=None, map_n
         if isinstance(spectrum, Spectrum1D):
             if not spectrum.ppm[0] <= x <= spectrum.ppm[-1]:
                 continue
-            y = float(np.interp(x, spectrum.ppm, spectrum.real)) / factors[si] + offset * si
+            # Labels on vertically clipped peaks point at the top edge.
+            y = min(float(np.interp(x, spectrum.ppm, spectrum.real)) / factors[si] + offset * si, ymax)
         else:
             if label.get("ppm_y") is None:
                 continue
@@ -173,18 +199,8 @@ def overlay(spectra, *, labels=None, region=None, normalization=None, offset=0.,
     ax.set(xlim=(hi, lo), xlabel=f"{spectra[0].nucleus} chemical shift / ppm",
            ylabel="Intensity / a.u." if normalization is None else "Intensity / reference area",
            title=title or "Processed spectra")
-    # Autoscale only the displayed window, including interpolated boundaries.
-    visible_y = []
-    for i, (s, factor) in enumerate(zip(spectra, factors)):
-        a, b = max(lo, s.ppm[0]), min(hi, s.ppm[-1])
-        if a <= b:
-            m = (s.ppm >= a) & (s.ppm <= b)
-            visible_y.extend((s.real[m] / factor + i * offset).tolist())
-            visible_y.extend((np.interp([a, b], s.ppm, s.real) / factor + i * offset).tolist())
-    if visible_y:
-        bottom, top = min(0., min(visible_y)), max(visible_y)
-        pad = max(top - bottom, abs(top) * .01, 1e-12) * .12
-        ax.set_ylim(bottom - pad, top + pad * 2)
+    if (limits := visible_ylim(spectra, lo, hi, factors, offset)) is not None:
+        ax.set_ylim(*limits)
     draw_labels(ax, spectra, labels, factors, offset)
     ax.axhline(0, color=".8", lw=.5)
     if len(spectra) > 1:
@@ -205,8 +221,6 @@ def plot_spectrum(spectrum, *, region=None, labels=None, title=None, map_name=No
         region = display.get("region")
     if isinstance(spectrum, Spectrum1D):
         return overlay([spectrum], labels=labels, region=region, title=title)
-    if not isinstance(spectrum, Spectrum2D):
-        raise TypeError("Expected Spectrum1D or Spectrum2D")
     map_name = map_name or display.get("map_name") or next(iter(spectrum.maps))
     contour_fraction = float(display.get("contour_fraction", .02) if contour_fraction is None else contour_fraction)
     if map_name not in spectrum.maps:
@@ -232,6 +246,62 @@ def plot_spectrum(spectrum, *, region=None, labels=None, title=None, map_name=No
     fig.supxlabel(f"Lowest contour: {contour_fraction:g} × full-map absolute maximum. "
                   "Positive: blue; negative: orange dashed.", fontsize=8)
     return fig
+
+
+def report_spectrum(spectrum, reference, reference_name, *, region=None, ymax=None,
+                    labels=None, title=None, ax=None):
+    """Plot a 1D spectrum for reports with a named reference peak height set to 100.
+
+    ``reference`` is a [low, high] ppm window; its largest real intensity defines
+    100, whether or not that window is displayed, so detail panels drawn with the
+    same reference share one scale. ``region`` crops the continuous ppm axis
+    (default: whole spectrum). ``ymax`` fixes the axis top; traces above it are
+    reported as vertically clipped on the plot. Pass ``ax`` to draw one panel of
+    a larger figure. Returns ``(figure, record)``, where ``record`` describes the
+    scale and clipping for a JSON sidecar.
+    """
+    import matplotlib.pyplot as plt
+    if not isinstance(spectrum, Spectrum1D):
+        raise TypeError("report_spectrum requires a Spectrum1D")
+    x, y = spectrum.ppm, spectrum.real
+    rlo, rhi = ppm_range(reference, x, "reference")
+    window = np.flatnonzero((x >= rlo) & (x <= rhi))
+    if not len(window):
+        raise ValueError("Reference window contains no data points")
+    peak = int(window[np.argmax(y[window])])
+    height = float(y[peak])
+    if height <= 0:
+        raise ValueError("Reference peak height must be positive")
+    if ymax is not None and (not np.isfinite(ymax) or ymax <= 0):
+        raise ValueError("ymax must be finite and positive")
+    lo, hi = bounds(x, region)
+    factor = height / 100
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(11, 4.5), layout="constrained")
+    else:
+        fig = ax.figure
+    ax.plot(x, y / factor, lw=.8, color="#18354b")
+    ax.axhline(0, color=".8", lw=.5)
+    bottom, top = visible_ylim([spectrum], lo, hi, [factor])
+    shown = y[(x >= lo) & (x <= hi)] / factor
+    shown_max = float(np.max(shown, initial=-np.inf))
+    clipped = ymax is not None and shown_max > ymax
+    if ymax is not None:
+        low = min(0., float(np.min(shown, initial=0.)))
+        bottom, top = low - .04 * (ymax - low), ymax
+    ax.set(xlim=(hi, lo), ylim=(bottom, top),
+           xlabel=f"{spectrum.nucleus} chemical shift / ppm", ylabel="Relative peak height",
+           title=title or spectrum_name(spectrum))
+    note = f"Height reference: {reference_name} at {x[peak]:.4f} ppm = 100; "
+    note += f"vertically clipped above {ymax:g}" if clipped else "no vertical clipping"
+    ax.text(.01, .97, note, transform=ax.transAxes, va="top", fontsize=8,
+            color="#a02727" if clipped else "#35424a")
+    draw_labels(ax, spectrum, labels, [factor])
+    record = dict(spectrum=spectrum_name(spectrum), reference_name=reference_name,
+                  reference_window_ppm=[rlo, rhi], reference_ppm=float(x[peak]),
+                  reference_intensity_au=height, reference_value=100, region_ppm=[lo, hi],
+                  ymax=ymax, clipped=clipped, displayed_maximum=shown_max)
+    return fig, record
 
 
 def plot_fit(ppm, observed, fitted, *, components=None, included_mask=None, title=None):
@@ -315,18 +385,7 @@ def plot_integrals(spectrum, integrals):
         yy = np.interp(xx, spectrum.ppm, spectrum.real)
         bb = (baseline_info["anchor_intensity"][0]
               + baseline_info["slope"] * (xx - baseline_info["anchor_ppm"][0]))
-        segments = [(float(lo), float(hi))]
-        for elo, ehi in sorted(result.get("exclude_regions", [])):
-            remaining = []
-            for a, b in segments:
-                if ehi <= a or elo >= b:
-                    remaining.append((a, b))
-                else:
-                    if elo > a:
-                        remaining.append((a, elo))
-                    if ehi < b:
-                        remaining.append((ehi, b))
-            segments = remaining
+        segments = included_segments((float(lo), float(hi)), result.get("exclude_regions", []))
         for j, (a, b) in enumerate(segments):
             m = (xx >= a) & (xx <= b)
             ax.fill_between(xx[m], bb[m], yy[m], color="#176b91", alpha=.25,
