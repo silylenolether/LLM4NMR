@@ -6,9 +6,9 @@ is a real correlation. The schedule-expanded FFT is retained for comparison.
 from copy import deepcopy
 import numpy as np
 from scipy.fft import fft, ifft, fftshift, fftfreq
+from ._common import crop_mask, integer, known_keys, nus_thresholds, passband, spectrometer
 from .models import Spectrum2D
 from .reading import read_jdf
-from .processing import _integer
 from .storage import versions
 
 
@@ -21,8 +21,8 @@ def fista_reconstruct(acquired, indices, grid_size, threshold, iterations=180):
     """
     acquired = np.asarray(acquired, dtype=np.complex64)
     indices = np.asarray(indices)
-    grid_size = _integer(grid_size, "grid_size", 2)
-    iterations = _integer(iterations, "iterations", 1)
+    grid_size = integer(grid_size, "grid_size", 2)
+    iterations = integer(iterations, "iterations", 1)
     if (acquired.ndim != 2 or len(acquired) < 2 or not np.isfinite(acquired).all()
             or indices.shape != (len(acquired),) or not np.issubdtype(indices.dtype, np.integer)
             or len(np.unique(indices)) != len(indices) or indices.min() < 0
@@ -55,7 +55,12 @@ def fista_reconstruct(acquired, indices, grid_size, threshold, iterations=180):
     return reconstructed, residual
 
 
-def _reference_peak(axis, magnitude, target, width):
+def find_reference_peak(axis, magnitude, target, width):
+    """Return (ppm, index) of the largest point within ``width`` of ``target``.
+
+    The ppm is refined by a three-point parabola; the maximum must not lie on
+    the edge of the search window. ``axis`` must be uniformly spaced.
+    """
     if not np.isfinite([target, width]).all() or width <= 0:
         raise ValueError("Reference target/search width must be finite; width must be positive")
     selected = np.flatnonzero(np.abs(axis-target) < width)
@@ -71,58 +76,49 @@ def _reference_peak(axis, magnitude, target, width):
 
 def process_cosy(path, settings):
     """Process only the validated two-section, listed-time proton COSY encoding."""
-    allowed = {"direct_skip", "direct_nfft", "indirect_nfft", "iterations", "thresholds",
-               "crop_ppm", "reference", "reference_nfft"}
-    if unknown := set(settings)-allowed:
-        raise ValueError(f"Unknown COSY settings: {sorted(unknown)}")
+    known_keys(settings, {"direct_skip", "direct_nfft", "indirect_nfft", "iterations", "thresholds",
+                          "crop_ppm", "reference", "reference_nfft"}, "COSY",
+               required={"direct_skip", "direct_nfft", "indirect_nfft", "reference"})
+    ref = known_keys(settings["reference"], {"target_ppm", "source", "search_width_ppm",
+                                             "indirect_search_width_ppm"}, "COSY reference",
+                     required={"target_ppm", "source"})
+    if not isinstance(ref["source"], str) or not ref["source"].strip():
+        raise ValueError("COSY reference.source must describe the solvent or referenced companion 1D")
+    # Validated COSY runs used float64 thresholds, so FISTA iterates in complex128.
+    thresholds = [np.float64(t) for t in nus_thresholds(settings.get("thresholds", [.004, .001]))]
     data = read_jdf(path)
     if data.summary["mode"] != "cosy_nus":
         raise ValueError("process_cosy requires a validated raw magnitude COSY NUS acquisition")
     p = data.parameters
-    skip = _integer(settings["direct_skip"], "direct_skip")
-    nx = _integer(settings["direct_nfft"], "direct_nfft", 2)
-    ny = _integer(settings["indirect_nfft"], "indirect_nfft", 2)
-    iterations = _integer(settings.get("iterations", 180), "iterations", 1)
+    skip = integer(settings["direct_skip"], "direct_skip")
+    nx = integer(settings["direct_nfft"], "direct_nfft", 2)
+    ny = integer(settings["indirect_nfft"], "indirect_nfft", 2)
+    iterations = integer(settings.get("iterations", 180), "iterations", 1)
     n = data.original_grid
     if data.signal.shape[1]-skip < 2 or nx < data.signal.shape[1]-skip or ny < n:
         raise ValueError("Skip/FFT sizes must retain at least two direct points and never truncate either axis")
-    swx, swy = float(p["x_sweep"]), float(p["y_sweep"])
-    obsx, obsy = float(p["x_freq"])/1e6, float(p["y_freq"])/1e6
-    if not np.isfinite([swx, swy, obsx, obsy]).all() or min(swx, swy, obsx, obsy) <= 0:
-        raise ValueError("COSY sweep widths and observation frequencies must be positive")
-    thresholds = np.asarray(settings.get("thresholds", [.004, .001]), dtype=float)
-    if thresholds.shape != (2,) or not np.isfinite(thresholds).all() or not np.all((thresholds > 0) & (thresholds < 1)) or thresholds[0] == thresholds[1]:
-        raise ValueError("Supply two distinct threshold fractions between zero and one")
-    thresholds = sorted(thresholds, reverse=True)
-    ref = settings["reference"]
-    if not isinstance(ref.get("source"), str) or not ref["source"].strip():
-        raise ValueError("COSY reference.source must describe the solvent or referenced companion 1D")
+    swx, swy, obsx, obsy, ox, oy = spectrometer(p)
     target = float(ref["target_ppm"])
     fid = data.signal[:, skip:].astype(np.complex64)
     direct_window = np.sin(np.pi*np.arange(fid.shape[1])/(fid.shape[1]-1)).astype(np.float32)
     direct = fftshift(fft(fid*direct_window, n=nx, axis=1, workers=2), axes=1)
-    xraw = float(p["x_offset"])+fftshift(fftfreq(nx, 1/swx))/obsx
-    xcenter, column = _reference_peak(xraw, np.mean(np.abs(direct), axis=0), target,
-                                       float(ref.get("search_width_ppm", .07)))
-    nref = _integer(settings.get("reference_nfft", max(16384, ny, n)), "reference_nfft", n)
+    xraw = ox+fftshift(fftfreq(nx, 1/swx))/obsx
+    xcenter, column = find_reference_peak(xraw, np.mean(np.abs(direct), axis=0), target,
+                                          float(ref.get("search_width_ppm", .07)))
+    nref = integer(settings.get("reference_nfft", max(16384, ny, n)), "reference_nfft", n)
     time_column = np.zeros(n, np.complex64)
     time_column[data.indices] = direct[:, column]
     indirect_projection = np.abs(fftshift(fft(time_column, n=nref)))
     # This validated magnitude COSY acquisition has opposite F1 and F2 signs.
-    yref = float(p["y_offset"])-fftshift(fftfreq(nref, 1/swy))/obsy
-    ycenter, _ = _reference_peak(yref, indirect_projection, target,
-                                  float(ref.get("indirect_search_width_ppm", .10)))
+    yref = oy-fftshift(fftfreq(nref, 1/swy))/obsy
+    ycenter, _ = find_reference_peak(yref, indirect_projection, target,
+                                     float(ref.get("indirect_search_width_ppm", .10)))
     dx, dy = target-xcenter, target-ycenter
     x = xraw+dx
-    crop = settings.get("crop_ppm", [float(x[0]), float(x[-1])])
-    if len(crop) != 2 or not np.isfinite(crop).all() or not x[0] <= crop[0] < crop[1] <= x[-1]:
-        raise ValueError("crop_ppm must be increasing bounds inside the referenced direct axis")
-    selected = (x >= crop[0]) & (x <= crop[1])
-    if np.count_nonzero(selected) < 2:
-        raise ValueError("COSY crop contains fewer than two direct points")
+    selected = crop_mask(x, settings.get("crop_ppm"))
     x = x[selected]
     acquired = direct[:, selected].astype(np.complex64)
-    y = (float(p["y_offset"])-fftshift(fftfreq(ny, 1/swy))/obsy+dy)[::-1]
+    y = (oy-fftshift(fftfreq(ny, 1/swy))/obsy+dy)[::-1]
     indirect_window = np.sin(np.pi*np.arange(n)/(n-1)).astype(np.float32)
     def magnitude_map(time):
         return np.abs(fftshift(fft(time*indirect_window[:, None], n=ny, axis=0,
@@ -150,7 +146,6 @@ def process_cosy(path, settings):
                     processing="Sine windows; direct FFT; schedule expansion; two complex L1 FISTA alternatives; magnitude F1 FFT; no symmetrization",
                     intensity_units="magnitude arbitrary units",
                     caution="Threshold agreement is a robustness check, not independent experimental confirmation; weak correlations need artifact review")
-    if "x_sweep_clipped" in p:
-        half = float(p["x_sweep_clipped"])/obsx/2
-        metadata["diagnostics"]["direct_filter_passband_ppm"] = [p["x_offset"]-half+dx, p["x_offset"]+half+dx]
+    if (band := passband(p, obsx, dx)) is not None:
+        metadata["diagnostics"]["direct_filter_passband_ppm"] = band
     return Spectrum2D(x, y, maps, obsx, obsy, "1H", "1H", metadata), stages

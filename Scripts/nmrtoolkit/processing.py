@@ -4,20 +4,19 @@ import numpy as np
 import nmrglue as ng
 from scipy.optimize import least_squares
 from .models import Spectrum1D
+from ._common import integer, known_keys, positive
+from ._multiplets import COUPLINGS, line_pattern
 from .reading import read_jdf
 from .storage import versions
 
-
-def _integer(value, name, minimum=0):
-    if isinstance(value, bool) or not np.isfinite(value) or int(value) != value or value < minimum:
-        raise ValueError(f"{name} must be an integer >= {minimum}")
-    return int(value)
+ANCHOR_KINDS = ("s", "d", "t", "q", "q5", "dd")
+ANCHOR_KEYS = {"center", "width", "kind", "j_hz", "center_bounds", "j_bounds_hz", "gamma_ppm", "max_rms"}
 
 
 def transform_fid(fid, sw_hz, obs_mhz, offset_ppm, skip, lb_hz, nfft):
     """FFT of real-minus-imaginary JEOL data; positive frequency increases ppm."""
     fid = np.asarray(fid, dtype=complex)
-    skip, nfft = _integer(skip, "skip"), _integer(nfft, "nfft", 2)
+    skip, nfft = integer(skip, "skip"), integer(nfft, "nfft", 2)
     if fid.ndim != 1 or len(fid) < skip + 2 or not np.isfinite(fid).all():
         raise ValueError("FID must be finite and leave at least two points after skip")
     if nfft < len(fid) - skip:
@@ -38,34 +37,20 @@ def apply_phase(signal, p0_deg=0.0, p1_deg=0.0):
     return ng.proc_base.ps(np.asarray(signal, dtype=complex), p0=p0_deg, p1=p1_deg)
 
 
-def _pattern(kind, js):
-    if kind == "s":
-        return np.array([0.0]), np.array([1.0])
-    if kind == "dd":
-        a, b = js
-        return np.array([-a-b, -a+b, a-b, a+b]) / 2, np.full(4, .25)
-    patterns = {"d": ([-.5, .5], [1, 1]), "t": ([-1, 0, 1], [1, 2, 1]),
-                "q": ([-1.5, -.5, .5, 1.5], [1, 3, 3, 1]),
-                "q5": ([-2, -1, 0, 1, 2], [1, 2, 3, 2, 1])}
-    offsets, weights = patterns[kind]
-    w = np.asarray(weights, dtype=float)
-    return np.asarray(offsets) * js[0], w / w.sum()
-
-
 def fit_complex_anchor(ppm, signal, obs_mhz, config):
     """Fit a configured first-order Lorentz multiplet plus complex linear baseline.
 
-    This estimates phase/reference, not compound identity. The q5 pattern is
-    coupling to two deuterons (1:2:3:2:1), suitable for residual MeOD/DMSO.
+    Estimates phase and reference position. ``kind`` is one of ANCHOR_KINDS;
+    q5 (1:2:3:2:1) suits residual MeOD/DMSO.
     """
+    tolerance = positive(config.get("max_rms", .08), "max_rms")
     center, width = float(config["center"]), float(config["width"])
     kind = config.get("kind", "s")
-    counts = {"s": 0, "d": 1, "t": 1, "q": 1, "q5": 1, "dd": 2}
-    if kind not in counts:
+    if kind not in ANCHOR_KINDS:
         raise ValueError(f"Unsupported anchor multiplet kind: {kind}")
     js = np.asarray(config.get("j_hz", []), dtype=float)
-    if len(js) != counts[kind] or not np.isfinite(js).all() or np.any(js <= 0):
-        raise ValueError(f"{kind} requires {counts[kind]} positive j_hz values")
+    if len(js) != COUPLINGS[kind] or not np.isfinite(js).all() or np.any(js <= 0):
+        raise ValueError(f"{kind} requires {COUPLINGS[kind]} positive j_hz values")
     if not np.isfinite([center, width, obs_mhz]).all() or width <= 0 or obs_mhz <= 0:
         raise ValueError("Anchor width and frequency must be positive and finite")
     x, z = np.asarray(ppm, dtype=float), np.asarray(signal, dtype=complex)
@@ -92,7 +77,7 @@ def fit_complex_anchor(ppm, signal, obs_mhz, config):
     gmax = width * .8
     def calc(q):
         c, gamma, amplitude, phase = q[:4]
-        offsets, weights = _pattern(kind, q[4:4+njs] / obs_mhz)
+        offsets, weights = line_pattern(kind, q[4:4+njs] / obs_mhz)
         lines = sum(w * gamma / (gamma + 1j * (xx - c - off)) for off, w in zip(offsets, weights))
         return amplitude * lines * np.exp(1j * phase) + q[-4] + 1j*q[-3] + (q[-2]+1j*q[-1])*t
     def residual(q):
@@ -112,7 +97,6 @@ def fit_complex_anchor(ppm, signal, obs_mhz, config):
     fit = min(trials, key=lambda f: np.dot(f.fun, f.fun))
     q = fit.x
     rms = float(np.sqrt(np.mean(fit.fun**2)))
-    tolerance = float(config.get("max_rms", .08))
     if not fit.success or not np.isfinite(rms) or rms > tolerance:
         raise ValueError(f"Anchor {center:g} ppm fit failed quality check: success={fit.success}, normalized RMS={rms:.4g}, limit={tolerance:g}")
     active = np.flatnonzero(fit.active_mask).tolist()
@@ -134,7 +118,7 @@ def fit_complex_anchor(ppm, signal, obs_mhz, config):
 
 def polynomial_baseline(ppm, real, config):
     """Fit only declared quiet regions; return correction separately for plotting."""
-    degree = _integer(config.get("degree", 0), "baseline degree")
+    degree = integer(config.get("degree", 0), "baseline degree")
     if degree > 3:
         raise ValueError("Use baseline degree 0–3 and inspect the resulting correction")
     regions = config.get("regions", [])
@@ -171,9 +155,22 @@ def process_1d(path, settings):
     Reference fitting occurs before anchors, so anchor centers use the final ppm
     convention. No solvent, startup skip, or baseline is guessed from a filename.
     """
-    allowed = {"skip", "lb_hz", "nfft", "phase", "reference", "anchors", "baseline", "max_anchor_residual_deg"}
-    if unknown := set(settings) - allowed:
-        raise ValueError(f"Unknown processing settings: {sorted(unknown)}")
+    known_keys(settings, {"skip", "lb_hz", "nfft", "phase", "reference", "anchors", "baseline",
+                          "max_anchor_residual_deg"}, "processing", required={"skip", "lb_hz", "nfft"})
+    limit = positive(settings.get("max_anchor_residual_deg", 10.), "max_anchor_residual_deg")
+    reference = settings.get("reference")
+    anchors = settings.get("anchors", [])
+    if reference:
+        known_keys(reference, ANCHOR_KEYS | {"target_ppm", "source"}, "reference",
+                   required={"center", "width", "target_ppm"})
+        positive(reference.get("max_rms", .08), "max_rms")
+    for config in anchors or []:
+        known_keys(config, ANCHOR_KEYS, "anchor", required={"center", "width"})
+        positive(config.get("max_rms", .08), "max_rms")
+    if "phase" in settings:
+        known_keys(settings["phase"], {"method", "p0_deg", "p1_deg"}, "phase")
+    if settings.get("baseline"):
+        known_keys(settings["baseline"], {"degree", "regions"}, "baseline")
     data = read_jdf(path)
     if data.summary["mode"] != "1d_fid":
         raise ValueError("process_1d requires a complex 1D proton FID")
@@ -197,7 +194,6 @@ def process_1d(path, settings):
         raise ValueError("phase.method must be 'acme' or 'manual'")
     stages["initial_phased_complex"] = z.copy()
     diagnostics = {"initial_phase": phase_record}
-    reference = settings.get("reference")
     if reference:
         target = float(reference["target_ppm"])
         if not np.isfinite(target):
@@ -211,7 +207,6 @@ def process_1d(path, settings):
     else:
         diagnostics["reference"] = {"shift_ppm": 0., "source": "uncorrected instrument axis"}
     stages["referenced_ppm"] = x.copy()
-    anchors = settings.get("anchors", [])
     if anchors:
         if len(anchors) < 2:
             raise ValueError("Linear phase refinement needs at least two separated anchors")
@@ -227,12 +222,13 @@ def process_1d(path, settings):
         phases = np.unwrap([fits[i]["phase_rad"] for i in order])
         line = np.polyfit(positions[order], phases, 1)
         residuals = phases-np.polyval(line, positions[order])
-        limit = float(settings.get("max_anchor_residual_deg", 10.))
         if np.max(np.abs(np.rad2deg(residuals))) > limit:
             raise ValueError("Phase anchors disagree with one linear correction; review their models")
         z = z*np.exp(-1j*np.polyval(line, x))
         diagnostics["anchors"] = dict(fits=fits, phase_line_rad_per_ppm=line.tolist(),
-                                      residual_degrees=np.rad2deg(residuals).tolist())
+                                      residual_degrees=np.rad2deg(residuals).tolist(),
+                                      anchor_count=len(fits), consistency_check_available=len(fits) > 2,
+                                      consistency_degrees_of_freedom=len(fits) - 2)
     stages["phase_refined_complex"] = z.copy()
     if settings.get("baseline"):
         baseline, record = polynomial_baseline(x, z.real, settings["baseline"])

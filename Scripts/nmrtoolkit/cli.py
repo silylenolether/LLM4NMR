@@ -6,8 +6,21 @@ from pathlib import Path
 import re
 import sys
 import numpy as np
-from .models import Spectrum1D
+from ._common import known_keys
+from .models import Spectrum1D, Spectrum2D
 from .storage import read_json, write_json, save_spectrum, load_spectrum, versions
+
+RECIPE_KEYS = {"source", "mode", "processing", "sample", "plot_options", "plot_regions", "annotations",
+               "measurements", "correlations", "excluded", "exclusion_reason"}
+MODES = ("1d", "cosy", "hsqc", "hmbc")
+
+
+def _settings_block(recipe, key):
+    """Return ``recipe[key]`` from a processing recipe or a ``{key: ...}`` file; otherwise the file is the block."""
+    if "mode" not in recipe and key not in recipe:
+        return recipe
+    known_keys(recipe, RECIPE_KEYS if "mode" in recipe else {key}, "recipe", required={key})
+    return recipe[key]
 
 
 def _new_directory(path):
@@ -37,21 +50,26 @@ def _savefig(fig, path):
 def run_processing(recipe_path, output=None, run_id=None):
     from .reading import inspect_jdf
     recipe_path = Path(recipe_path).resolve()
-    recipe = read_json(recipe_path)
+    recipe = known_keys(read_json(recipe_path), RECIPE_KEYS, "recipe", required={"source", "mode", "processing"})
+    known_keys(recipe.get("plot_options", {}), {"map_name", "contour_fraction", "region"}, "plot_options")
     if recipe.get("excluded", False):
         raise ValueError("This acquisition is excluded: " + recipe.get("exclusion_reason", "not specified"))
     source = (recipe_path.parent / recipe["source"]).resolve()
     # A filename is an identifier, not proof of correct sampling.
     if "CL-022-090926-1Col11to12" in source.name:
         raise ValueError("This acquisition was withdrawn as incorrectly sampled; excluded from toolkit processing")
-    inspect_jdf(source)  # Fail before creating a run if the file cannot be decoded.
     mode = recipe["mode"]
-    if mode not in ("1d", "cosy"):
-        raise ValueError("Supported processing modes: 1d, cosy. Raw HSQC is not supported.")
+    if mode not in MODES:
+        raise ValueError(f"Supported processing modes: {', '.join(MODES)}")
+    inspect_jdf(source)
     if mode == "1d":
         from .processing import process_1d as processor
-    else:
+    elif mode == "cosy":
         from .cosy import process_cosy as processor
+    elif mode == "hsqc":
+        from .heteronuclear import process_hsqc as processor
+    else:
+        from .heteronuclear import process_hmbc as processor
     name = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise ValueError("Run name may contain only letters, numbers, underscore, and hyphen")
@@ -91,8 +109,7 @@ def run_measurement(spectrum_path, recipe_path, output=None):
     spectrum = load_spectrum(spectrum_path)
     if not isinstance(spectrum, Spectrum1D):
         raise ValueError("Quantitative measurements currently require a 1D spectrum")
-    recipe = read_json(recipe_path)
-    settings = recipe.get("measurements", recipe)
+    settings = _settings_block(read_json(recipe_path), "measurements")
     result = measure(spectrum, settings)
     destination = _new_directory(output or Path(spectrum_path).parent / "measurements")
     write_json(destination / "measurements.json", result)
@@ -119,6 +136,27 @@ def run_measurement(spectrum_path, recipe_path, output=None):
     return destination
 
 
+def run_correlations(spectrum_path, recipe_path, output=None):
+    """Export explicit 2D region/strip observations for later assignment review."""
+    from .correlations import measure_correlations
+    spectrum = load_spectrum(spectrum_path)
+    settings = _settings_block(read_json(recipe_path), "correlations")
+    result = measure_correlations(spectrum, settings)
+    result["spectrum_path"] = str(Path(spectrum_path).resolve())
+    result["source"] = spectrum.metadata.get("source", {})
+    destination = _new_directory(output or Path(spectrum_path).parent / "correlations")
+    write_json(destination / "correlations.json", result)
+    write_json(destination / "settings.json", settings)
+    rows = [{"label": region["label"], "map": name, **peak}
+            for region in result["regions"] for name, peak in region["maps"].items()]
+    _csv(destination / "maxima.csv", rows)
+    for i, profile in enumerate(result["profiles"], 1):
+        _csv(destination / f"profile_{i:02d}.csv", [
+            {"axis_ppm": ppm, "value": value}
+            for ppm, value in zip(profile["axis_ppm"], profile["values"])])
+    return destination
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="NMR processing, measurement and viewing for LLM4NMR")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -132,10 +170,15 @@ def build_parser():
     p.add_argument("spectrum", type=Path)
     p.add_argument("--recipe", type=Path, required=True)
     p.add_argument("--out", type=Path)
+    p = sub.add_parser("correlate", help="Extract declared HSQC/HMBC regions and strips into a new directory")
+    p.add_argument("spectrum", type=Path)
+    p.add_argument("--recipe", type=Path, required=True)
+    p.add_argument("--out", type=Path)
     p = sub.add_parser("plot", help="Export a spectrum or 1D overlay")
     p.add_argument("spectra", nargs="+", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--region", nargs=2, type=float)
+    p.add_argument("--yregion", nargs=2, type=float, help="Independent F1 ppm bounds for a 2D spectrum")
     p.add_argument("--annotations", type=Path)
     p.add_argument("--map", dest="map_name")
     p.add_argument("--contour-fraction", type=float, help="Lowest 2D contour as a fraction of the full map maximum")
@@ -158,6 +201,8 @@ def main(argv=None):
             print(run_processing(args.recipe, args.out, args.run))
         elif args.command == "measure":
             print(run_measurement(args.spectrum, args.recipe, args.out))
+        elif args.command == "correlate":
+            print(run_correlations(args.spectrum, args.recipe, args.out))
         elif args.command == "plot":
             if args.out.exists():
                 raise FileExistsError(args.out)
@@ -166,9 +211,18 @@ def main(argv=None):
             from .plotting import plot_spectrum, overlay
             spectra = [load_spectrum(p) for p in args.spectra]
             labels = read_json(args.annotations) if args.annotations else None
+            region = args.region
+            if args.yregion is not None:
+                if len(spectra) != 1 or not isinstance(spectra[0], Spectrum2D):
+                    raise ValueError("--yregion requires one 2D spectrum")
+                region = [args.region or [spectra[0].ppm_x[0], spectra[0].ppm_x[-1]], args.yregion]
+            elif (args.region is not None and len(spectra) == 1
+                  and isinstance(spectra[0], Spectrum2D)
+                  and spectra[0].nucleus_x != spectra[0].nucleus_y):
+                region = [args.region, [spectra[0].ppm_y[0], spectra[0].ppm_y[-1]]]
             if len(spectra) == 1:
                 display = spectra[0].metadata.get("display", {})
-                fig = plot_spectrum(spectra[0], region=args.region, labels=labels, map_name=args.map_name or display.get("map_name"),
+                fig = plot_spectrum(spectra[0], region=region, labels=labels, map_name=args.map_name or display.get("map_name"),
                                     contour_fraction=args.contour_fraction if args.contour_fraction is not None else display.get("contour_fraction", .02))
             else:
                 fig = overlay(spectra, region=args.region, labels=labels)

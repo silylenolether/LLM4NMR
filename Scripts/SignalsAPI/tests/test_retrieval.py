@@ -1,7 +1,7 @@
 """Small offline checks for the reusable retrieval workflow. No credentials/network.
 
 Run from the project root:
-  .venv/Scripts/python.exe -I -m unittest discover -s Scripts/SignalsAPI/tests -p test_retrieval.py -q
+  .venv/Scripts/python.exe -m pytest Scripts/SignalsAPI/tests -q
 """
 from __future__ import annotations
 
@@ -63,10 +63,10 @@ class FakeNotebook:
 
     def get_experiment(self, value, **kwargs):
         self.calls.append(("metadata", value))
-        return copy.deepcopy(self.experiment)
+        return copy.deepcopy({**self.experiment, "metadata": self.inventory["metadata"]})
 
-    def inspect_experiment(self, value, **kwargs):
-        self.calls.append(("inspect", value))
+    def _inspect_resolved_experiment(self, experiment, **kwargs):
+        self.calls.append(("inspect", experiment["eid"]))
         return copy.deepcopy(self.inventory)
 
     def get_content(self, eid, destination, *, format=None):
@@ -186,6 +186,64 @@ class RetrievalTests(unittest.TestCase):
             self.assertTrue((snapshot.folder / "manifest.json").is_file())
             self.assertEqual(snapshot.manifest["status"], "partial" if truncated else "complete")
             self.assertEqual(snapshot.manifest["attachments"]["state"], "unknown" if truncated else "not_requested")
+
+    def test_snapshot_metadata_is_requested_once_for_fresh_reuse_and_refresh(self):
+        client = SignalsClient(key="offline-only")
+        metadata_url = client.base + "/entities/" + EID
+        responses = {
+            metadata_url: {"data": api_row()},
+            metadata_url + "/children": {"data": [], "meta": {"total": 0}},
+            metadata_url + "/layout/pages": {"data": []},
+        }
+        client._opener = Mock()
+        client._opener.open.side_effect = lambda request, **kwargs: Response(
+            responses[request.full_url.split("?", 1)[0]])
+        first = None
+        for refresh, reused in ((False, False), (False, True), (True, False)):
+            with self.subTest(refresh=refresh, reused=reused):
+                client._opener.open.reset_mock()
+                snapshot = retrieve_experiment(EID, self.folder, mode=INSPECT, owner="674",
+                                               client=client, refresh=refresh)
+                urls = [call.args[0].full_url.split("?", 1)[0]
+                        for call in client._opener.open.call_args_list]
+                self.assertEqual(urls.count(metadata_url), 1)
+                self.assertEqual(len(urls), 1 if reused else 3)
+                self.assertEqual(snapshot.reused, reused)
+                self.assertEqual(snapshot.manifest["status"], "complete")
+                self.assertNotIn("metadata", snapshot.manifest["experiment"])
+                self.assertEqual(json.loads((snapshot.folder / "metadata.json").read_text()),
+                                 responses[metadata_url])
+                if first is None:
+                    first = snapshot.folder
+                else:
+                    self.assertEqual(snapshot.folder == first, reused)
+
+    def test_public_inspection_validates_identity_and_keeps_resolved_record(self):
+        client = SignalsClient(key="offline-only")
+        metadata = {"data": api_row()}
+        client._json = Mock(side_effect=lambda path, **kwargs:
+                            {"data": []} if path.endswith("/layout/pages") else metadata)
+        client._pages = Mock(return_value={"data": [], "included": [], "truncated": False})
+        inventory = client.inspect_experiment(EID, owner="674", max_items=7)
+        metadata_path = "/entities/" + EID
+        self.assertEqual(sum(call.args[0] == metadata_path for call in client._json.call_args_list), 1)
+        self.assertEqual(inventory["metadata"], metadata)
+        self.assertNotIn("metadata", inventory["experiment"])
+        client._pages.assert_called_once_with(metadata_path + "/children",
+                                              params={"order": "layout"}, limit=7)
+        resolved = client.get_experiment(EID, owner="674")
+        before = copy.deepcopy(resolved)
+        client._json.reset_mock()
+        self.assertEqual(client._inspect_resolved_experiment(resolved, max_items=7), inventory)
+        self.assertEqual(resolved, before)
+        self.assertFalse(any(call.args[0] == metadata_path for call in client._json.call_args_list))
+        for row in (api_row(owner="123"), api_row(eid="experiment:other")):
+            with self.subTest(row=row):
+                metadata["data"] = row
+                client._pages.reset_mock()
+                with self.assertRaises(SignalsError):
+                    client.inspect_experiment(EID, owner="674")
+                client._pages.assert_not_called()
 
     def test_notes_omits_original_attachments_and_pdf_embeds_none(self):
         client = FakeNotebook()

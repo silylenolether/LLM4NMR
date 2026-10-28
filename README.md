@@ -1,70 +1,37 @@
-# LLM4NMR shared tools
+# LLM4NMR
 
-Reusable Python tools for NMR processing, measurement, plotting, and spectrum
-viewing, plus a Signals Notebook retrieval client.
+LLM-assisted analysis of reaction NMR spectra to identify and quantify products,
+starting materials, side products, and unknown components. The workflow combines
+experimental records, reproducible spectrum processing, and chemical interpretation
+to guide isolation and follow-up experiments.
 
-## Repository scope
+## Functionality
 
-Git tracks shared source code, automated tests, setup scripts, documentation,
-`AGENTS.md`, and the root Python dependency/configuration files.
+- Process JEOL ¹H data and supported COSY, HSQC, and HMBC acquisitions with saved
+  settings and acquisition metadata.
+- Measure peak positions, integrals, multiplets, fitted overlaps, and 2D
+  correlations; support quantitative NMR analysis.
+- Inspect spectra in an interactive viewer and generate annotated figures,
+  overlays, and measurement outputs.
+- Retrieve Signals Notebook records and attachments into traceable local snapshots.
+- Combine spectral evidence and sample history in reaction reports with explicit
+  assignment confidence and a shared reference of established species.
 
-The local research workspace also contains files that are intentionally outside
-this repository:
+## Structure
 
-- `RawSpectra/`, `ExperimentNotes/`, and all of `Analysis/`, including
-  reaction-specific scripts and results.
-- `NMR_REFERENCE.md` and other root-level research reports.
-- Saved validation runs, retrieved notebook records, downloaded API references,
-  and historical organization notes under `Scripts/`.
-- Credentials, the Python environment, caches, and generated spectral files.
+| Location | Purpose |
+| --- | --- |
+| `Scripts/nmrtoolkit/` | Processing, measurements, plotting, viewer, and command-line tools. |
+| `Scripts/SignalsAPI/` | Signals Notebook retrieval and snapshot handling. |
+| `Scripts/nmrtoolkit_tests/`, `Scripts/SignalsAPI/tests/` | Automated checks. |
+| `RawSpectra/` | Original spectra and acquisition metadata. |
+| `ExperimentNotes/` | Experimental records. |
+| `Analysis/CL-XXX/` | Reaction-specific settings, scripts, processed data, figures, and reports. |
+| `NMR_REFERENCE.md` | Shared experimental assignments and conclusions. |
+| `AGENTS.md` | Analysis, validation, and reporting conventions. |
 
-These files remain on the local computer and need their own backup. A Git clone
-contains the shared tools; it does not recreate the full research workspace.
-The root `.gitignore` uses an explicit allowlist, so new root-level files and
-folders remain excluded until that list is deliberately updated. Review new
-files under `Scripts/` before committing, especially text/JSON exports.
+Git tracks the shared tools, tests, configuration, and documentation. Research
+data, experiment notes, reaction analyses, and the shared NMR reference remain local.
 
-## Setup
-
-Use Python 3.12. From this repository's root in PowerShell:
-
-```powershell
-.\Scripts\setup_nmr.ps1 -Python 'C:\path\to\Python312\python.exe'
-.\.venv\Scripts\python.exe -m nmrtoolkit --help
-.\.venv\Scripts\python.exe -m pytest -q
-```
-
-Some decoder and command-line tests use local project spectra and skip when
-those files are absent. Other tests use synthetic inputs or mocked notebook
-responses. Actual Signals retrieval needs credentials configured locally; see
-the client documentation below.
-
-## Tool documentation
-
-- [NMR toolkit](Scripts/nmrtoolkit/README.md)
-- [Signals Notebook client](Scripts/SignalsAPI/README.md)
-
-The NMR documentation includes examples from the local research workspace;
-their spectra, recipes, validation outputs, and viewer states are excluded from
-Git. To view your own processed spectrum, supply its path explicitly:
-
-```powershell
-.\Scripts\open_nmr_viewer.ps1 -Spectrum 'C:\path\to\spectrum.npz'
-```
-
-## Save a code checkpoint
-
-Review and stage only the shared changes you intend to save:
-
-```powershell
-git status --short
-git diff
-git add Scripts .gitignore .gitattributes AGENTS.md README.md pyproject.toml requirements-lock.txt
-git diff --cached --stat
-git diff --cached
-git commit -m "Describe the shared-tool change"
-git push
-```
-
-A commit saves a local checkpoint. A push copies committed changes to the private
-GitHub repository. Avoid `git add -f`: it overrides the data exclusions.
+See the [NMR toolkit](Scripts/nmrtoolkit/README.md) and
+[Signals client](Scripts/SignalsAPI/README.md) documentation for usage and details.

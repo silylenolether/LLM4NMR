@@ -31,7 +31,6 @@ APIKey.txt
 /Scripts/SignalsAPI/validation/
 /Scripts/SignalsAPI/reference/
 /Scripts/SignalsAPI/tests/tmp/
-/Scripts/OptionalComments.md
 
 # Generated spectra, figures, reports, and temporary files under shared code.
 *.jdf

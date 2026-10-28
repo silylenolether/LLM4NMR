@@ -5,15 +5,15 @@ QtAgg and opens a normal window with Matplotlib's navigation toolbar. Viewing,
 labels, normalization and offsets never change the stored spectrum arrays.
 """
 import hashlib
-import json
 from pathlib import Path
 
 import numpy as np
 from matplotlib import colors
 
 from .models import Spectrum1D, Spectrum2D
-from .storage import load_spectrum, write_json
-from .plotting import bounds, normalization_factors, draw_contours, draw_labels, spectrum_name
+from .storage import load_spectrum, read_json, write_json
+from .plotting import (bounds, normalization_factors, draw_contours, draw_labels, spectrum_name,
+                       visible_ylim)
 
 
 def _pair(text):
@@ -68,7 +68,7 @@ class Viewer:
         self.state_path = Path(state_path) if state_path else None
         self.annotations = []
         if isinstance(annotations, (str, Path)):
-            annotations = json.loads(Path(annotations).read_text(encoding="utf-8-sig"))
+            annotations = read_json(annotations)
             if isinstance(annotations, dict):
                 annotations = annotations.get("annotations", annotations)
         if annotations is not None:
@@ -269,10 +269,13 @@ class Viewer:
         return (min(float(s.ppm[0]) for s in self.spectra), max(float(s.ppm[-1]) for s in self.spectra))
 
     def _set_input(self, key, value):
+        """Update a text box, or the map radio buttons, without firing its callback."""
         widget = self.widgets[key]
-        old = widget.eventson
-        widget.eventson = False
-        widget.set_val(value)
+        old, widget.eventson = widget.eventson, False
+        if key == "map":
+            widget.set_active(list(self.spectra[0].maps).index(value))
+        else:
+            widget.set_val(value)
         widget.eventson = old
 
     def _limits_changed(self, ax):
@@ -347,19 +350,9 @@ class Viewer:
         if self.is_2d:
             return
         lo, hi = sorted(self.ax.get_xlim())
-        values = []
-        for i, (s, factor) in enumerate(zip(self.spectra, self.factors)):
-            if not self.visible[i]:
-                continue
-            a, b = max(lo, s.ppm[0]), min(hi, s.ppm[-1])
-            if a <= b:
-                m = (s.ppm >= a) & (s.ppm <= b)
-                values.extend((s.real[m] / factor + i * self.offset).tolist())
-                values.extend((np.interp([a, b], s.ppm, s.real) / factor + i * self.offset).tolist())
-        if values:
-            bottom, top = min(0., min(values)), max(values)
-            pad = max(top - bottom, abs(top) * .01, 1e-12) * .12
-            self.ax.set_ylim(bottom - pad, top + pad * 2)
+        limits = visible_ylim(self.spectra, lo, hi, self.factors, self.offset, self.visible)
+        if limits is not None:
+            self.ax.set_ylim(*limits)
         self._draw_labels()
         self.fig.canvas.draw_idle()
 
@@ -423,11 +416,7 @@ class Viewer:
         if not self.is_2d or name not in self.spectra[0].maps:
             raise ValueError(f"Unknown 2D map: {name}")
         self.map_name = name
-        radio = self.widgets["map"]
-        old = radio.eventson
-        radio.eventson = False
-        radio.set_active(list(self.spectra[0].maps).index(name))
-        radio.eventson = old
+        self._set_input("map", name)
         self._draw_2d()
 
     def set_contour_fraction(self, fraction):
@@ -455,7 +444,7 @@ class Viewer:
         for artist in self._label_artists:
             artist.remove()
         self._label_artists = draw_labels(self.ax, self.spectra, self.annotations, self.factors,
-                                          self.offset, self.visible, self.map_name)
+                                          self.offset, self.visible)
 
     def _update_label_list(self):
         lines = [f"{i + 1}. {label['text'][:25]} @ {label['ppm']:.4g}" for i, label in enumerate(self.annotations)]
@@ -599,7 +588,7 @@ class Viewer:
 
     def load_state(self, path):
         """Load saved view settings only when its spectrum fingerprints match."""
-        state = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        state = read_json(path)
         if state.get("schema") != "nmrtoolkit-viewer-1" or state.get("spectra_sha256") != self.fingerprints:
             raise ValueError("This state belongs to different spectra or an unsupported format")
         labels = self._validate_labels(state["annotations"])
@@ -627,11 +616,7 @@ class Viewer:
             self.map_name = state["map_name"]
             self.contour_fraction = float(state["contour_fraction"])
             self._set_input("contour", str(self.contour_fraction))
-            radio = self.widgets["map"]
-            old = radio.eventson
-            radio.eventson = False
-            radio.set_active(list(self.spectra[0].maps).index(self.map_name))
-            radio.eventson = old
+            self._set_input("map", self.map_name)
         else:
             self.normalization = tuple(state["normalization"]) if state["normalization"] is not None else None
             self.factors = factors

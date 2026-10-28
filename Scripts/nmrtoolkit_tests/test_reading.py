@@ -3,6 +3,7 @@ import json
 import numpy as np
 import pytest
 from nmrglue.fileio import jeol
+from nmrtoolkit import reading
 from nmrtoolkit.reading import decode_schedule, inspect_jdf, read_jdf
 
 
@@ -73,10 +74,9 @@ def test_padded_older_1d_matches_public_decoder():
     assert np.array_equal(data.signal, reference)
 
 
-def test_project_cosy_padding_and_hsqc_rejection():
+def test_project_cosy_padding_matches_public_decoder():
     path = ROOT/"RawSpectra/CL-024-092526-IntendedCrude2_COSY_NUS-2-1.jdf"
-    hsqc = ROOT/"RawSpectra/CL-022-090926-2CrudeB_HSQC-2-1.jdf"
-    if not path.exists() or not hsqc.exists():
+    if not path.exists():
         pytest.skip("Project raw spectrum absent")
     data = read_jdf(path)
     _, reference = jeol.read(path)
@@ -84,6 +84,147 @@ def test_project_cosy_padding_and_hsqc_rejection():
     assert data.summary["padded_rows"] == 31
     assert len(data.indices) == 161 and data.original_grid == 320
     assert np.array_equal(data.signal, reference)
-    assert inspect_jdf(hsqc)["mode"] == "unsupported_hsqc"
-    with pytest.raises(ValueError, match="HSQC"):
-        read_jdf(hsqc)
+
+
+def heteronuclear_input(monkeypatch, kind="hsqc"):
+    """Small tiled planes with distinct values and padding on both dimensions."""
+    nx, ny, valid_x, valid_y = 64, 64, 61, 3
+    count = 4 if kind == "hsqc" else 2
+    planes = np.zeros((count, ny, nx), dtype=float)
+    planes[:, :valid_y, :valid_x] = np.arange(count*valid_y*valid_x).reshape(count, valid_y, valid_x)+1
+    times = np.zeros(ny, dtype=">f8")
+    times[:valid_y] = [0, 1, 6]
+    h = {"title": "Synthetic heteronuclear NUS", "data_dimension_number": 2,
+         "data_points": [nx, ny], "data_format": "two_d", "data_type": "float64",
+         "endian": "little_endian", "submatrix_edge": 32,
+         "data_axis_type": ["complex", "complex"] if kind == "hsqc" else ["real_complex", "real_complex"],
+         "data_axis_ranged": ["ranged", "listed"], "reversed": [False, kind == "hmbc"],
+         "units": [("none", 1, "second"), ("milli", 1, "second")],
+         "data_offset_start": [0, 0], "data_offset_stop": [valid_x-1, valid_y-1],
+         "list_start": [0, 0], "list_length": [0, times.nbytes], "data_length": planes.nbytes}
+    p = {"experiment": "hsqc.jxp" if kind == "hsqc" else "hmbc_pfg.jxp",
+         "x_domain": "Proton", "y_domain": "Carbon13", "nus_mode": "poissongap",
+         "y_sweep": 1000., "y_orig_points": 8}
+    if kind == "hsqc":
+        p.update(pn_type="y", multiplicity_edit="TRUE", multiplicity_edit_mode="up_down", edit_multiplier=2.)
+    dic = {"header": h, "parameters": p}
+    monkeypatch.setattr(reading, "parse_jdf", lambda path: (times.tobytes(), dic))
+    monkeypatch.setattr(reading, "sha256", lambda path: "synthetic")
+    # Encode row-major tiles independently from the reader's untile operation.
+    monkeypatch.setattr(jeol, "read_bin_data", lambda d, raw:
+                        planes.reshape(count, ny//32, 32, nx//32, 32).transpose(0, 1, 3, 2, 4).reshape(-1))
+    return dic, planes, times
+
+
+@pytest.mark.parametrize("kind", ["hsqc", "hmbc"])
+def test_heteronuclear_decodes_tiled_quadrature_and_padding(monkeypatch, kind):
+    _, planes, _ = heteronuclear_input(monkeypatch, kind)
+    data = read_jdf("synthetic.jdf")
+    expected = planes[0, :3, :61] - 1j*planes[1, :3, :61]
+    if kind == "hsqc":
+        expected = np.stack([expected, planes[2, :3, :61] - 1j*planes[3, :3, :61]])
+    assert np.array_equal(data.signal, expected)
+    assert data.indices.tolist() == [0, 1, 6] and data.original_grid == 8
+    assert data.summary["mode"] == kind+"_nus"
+    assert data.summary["padded_points"] == 3 and data.summary["padded_rows"] == 61
+    assert inspect_jdf("synthetic.jdf")["supported"]
+    json.dumps(data.summary, allow_nan=False)
+
+
+@pytest.mark.parametrize("kind,group,key,value", [
+    ("hsqc", "parameters", "experiment", "hsqc_se.jxp"),
+    ("hsqc", "parameters", "pn_type", "n"),
+    ("hsqc", "parameters", "multiplicity_edit", "FALSE"),
+    ("hsqc", "parameters", "multiplicity_edit_mode", "up_only"),
+    ("hsqc", "parameters", "edit_multiplier", 1.),
+    ("hsqc", "parameters", "y_domain", "Proton"),
+    ("hsqc", "parameters", "nus_mode", "uniform"),
+    ("hsqc", "header", "reversed", [False, True]),
+    ("hsqc", "header", "data_axis_type", ["real_complex", "real_complex"]),
+    ("hsqc", "header", "units", [["none", 1, "second"], ["none", 1, "ppm"]]),
+    ("hsqc", "header", "data_axis_ranged", ["ranged", "ranged"]),
+    ("hsqc", "header", "data_type", "float32"),
+    ("hsqc", "header", "endian", "big_endian"),
+    ("hsqc", "header", "submatrix_edge", 16),
+    ("hmbc", "parameters", "experiment", "hmbc.jxp"),
+    ("hmbc", "header", "reversed", [False, False]),
+    ("hmbc", "header", "data_axis_type", ["complex", "complex"]),
+])
+def test_unvalidated_heteronuclear_variants_are_rejected(monkeypatch, kind, group, key, value):
+    dic, _, _ = heteronuclear_input(monkeypatch, kind)
+    dic[group][key] = value
+    assert not inspect_jdf("synthetic.jdf")["supported"]
+    with pytest.raises(ValueError, match="validated NUS encoding"):
+        read_jdf("synthetic.jdf")
+
+
+@pytest.mark.parametrize("kind", ["hsqc", "hmbc"])
+@pytest.mark.parametrize("corruption,error", [
+    ("direct_padding", "zero padding"), ("indirect_padding", "zero padding"),
+    ("nonfinite", "nonfinite"), ("size", "data length"),
+    ("direct_bounds", "direct-axis data bounds"), ("indirect_bounds", "indirect data bounds"),
+    ("duplicate_time", "unique"), ("no_zero_time", "zero increment"),
+])
+def test_heteronuclear_corrupt_storage_is_rejected(monkeypatch, kind, corruption, error):
+    dic, planes, times = heteronuclear_input(monkeypatch, kind)
+    if corruption == "direct_padding":
+        planes[-1, 0, -1] = 1
+    elif corruption == "indirect_padding":
+        planes[-1, -1, 0] = 1
+    elif corruption == "nonfinite":
+        planes[0, 0, 0] = np.nan
+    elif corruption == "size":
+        dic["header"]["data_length"] += 8
+    elif corruption == "direct_bounds":
+        dic["header"]["data_offset_start"][0] = 1
+    elif corruption == "indirect_bounds":
+        dic["header"]["data_offset_stop"][1] = 64
+    elif corruption == "duplicate_time":
+        times[1] = 0
+    else:
+        times[0] = 2
+    with pytest.raises(ValueError, match=error):
+        read_jdf("synthetic.jdf")
+
+
+@pytest.mark.parametrize("filename,mode,shape,grid", [
+    ("CL-022-090926-2CrudeB_HSQC-2-1.jdf", "hsqc_nus", (2, 170, 1509), 340),
+    ("CL-022-090926-2CrudeC_HSQC-2-1.jdf", "hsqc_nus", (2, 171, 1764), 340),
+    ("CL-022-091026-1Col11to13_HSQC-2-1.jdf", "hsqc_nus", (2, 160, 1763), 320),
+    ("CL-022-091026-1Col21to23_HSQC-2-1.jdf", "hsqc_nus", (2, 161, 1763), 320),
+    ("CL-028-10XX26-Col10PartialReal_HSQC-2-1.jdf", "hsqc_nus", (2, 127, 1204), 256),
+    ("CL-030-100826-AliquotCrude1_HSQC-2-1.jdf", "hsqc_nus", (2, 191, 1195), 384),
+    ("CL-030-100926-AliquotCrude2_HSQC-2-1.jdf", "hsqc_nus", (2, 192, 1199), 384),
+    ("CL-030-100926-AliquotCrude2_HMBC_NUS-2-1.jdf", "hmbc_nus", (192, 1195), 384),
+    ("CL-030-101326-CrudeAllMaterial_HMBC_NUS-2-1.jdf", "hmbc_nus", (241, 1148), 480),
+])
+def test_project_heteronuclear_acquisition_inventory(filename, mode, shape, grid):
+    path = ROOT/"RawSpectra"/filename
+    if not path.exists():
+        pytest.skip("Project raw spectrum absent")
+    data = read_jdf(path)
+    assert data.summary["mode"] == mode and data.signal.shape == shape
+    assert data.original_grid == grid
+    assert len(data.indices) == shape[-2]
+    assert data.summary["acquisition"]["clipped"] == ("TRUE" if "2Crude" in filename or "21to23" in filename else "FALSE")
+
+
+@pytest.mark.parametrize("raw_name,fixture,kind", [
+    ("CL-030-100926-AliquotCrude2_HSQC-2-1.jdf",
+     "Analysis/CL-030/HSQC_HMBC_1010/hsqc_review/decoded_raw_planes.npz", "hsqc"),
+    ("CL-030-101326-CrudeAllMaterial_HMBC_NUS-2-1.jdf",
+     "Analysis/CL-030/RemainingCrude_1014/hmbc/raw_audited.npz", "hmbc"),
+])
+def test_heteronuclear_reader_matches_independently_audited_arrays(raw_name, fixture, kind):
+    source, expected_path = ROOT/"RawSpectra"/raw_name, ROOT/fixture
+    if not source.exists() or not expected_path.exists():
+        pytest.skip("Project raw spectrum or independent audit fixture absent")
+    data = read_jdf(source)
+    with np.load(expected_path, allow_pickle=False) as expected:
+        assert np.array_equal(data.indices, expected["schedule_indices"])
+        if kind == "hsqc":
+            planes = expected["sections"]
+            signal = np.stack([planes[0]-1j*planes[1], planes[2]-1j*planes[3]])
+        else:
+            signal = expected["fid"]
+        assert np.array_equal(data.signal, signal)
