@@ -283,8 +283,9 @@ def report_spectrum(spectrum, reference, reference_name, *, region=None, ymax=No
     ax.plot(x, y / factor, lw=.8, color="#18354b")
     ax.axhline(0, color=".8", lw=.5)
     bottom, top = visible_ylim([spectrum], lo, hi, [factor])
-    shown = y[(x >= lo) & (x <= hi)] / factor
-    shown_max = float(np.max(shown, initial=-np.inf))
+    # The visible line includes interpolated segments at both crop boundaries.
+    shown = np.r_[y[(x >= lo) & (x <= hi)], np.interp([lo, hi], x, y)] / factor
+    shown_max = float(np.max(shown))
     clipped = ymax is not None and shown_max > ymax
     if ymax is not None:
         low = min(0., float(np.min(shown, initial=0.)))

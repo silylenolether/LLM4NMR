@@ -8,6 +8,7 @@ from nmrtoolkit.models import Spectrum1D, Spectrum2D
 from nmrtoolkit.plotting import (plot_spectrum, overlay, plot_fit, plot_integrals, normalization_factors,
                                  report_spectrum, spectrum_name)
 from nmrtoolkit.measurements import measure
+from nmrtoolkit.storage import write_json
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +55,26 @@ def test_report_spectrum_scales_to_named_reference_and_marks_clipping():
     np.testing.assert_array_equal(spectrum.signal, original)
     with pytest.raises(ValueError, match="positive"):
         report_spectrum(spectrum, [5, 6], "baseline only")
+
+
+@pytest.mark.parametrize("values,region,maximum,minimum,clipped", [
+    ([0, 10, 0, 1], [1.5, 2.5], 50, 0, True),
+    ([0, 10, 0, 1], [1.25, 1.5], 75, 50, True),
+    ([0, 10, 0, -10], [2.25, 2.75], -25, -75, False),
+], ids=["boundary-peak", "between-samples", "negative-boundary"])
+def test_report_spectrum_accounts_for_crop_boundary_segments(
+        values, region, maximum, minimum, clipped, tmp_path):
+    spectrum = Spectrum1D(np.arange(4.), np.array(values), 500)
+    fig, record = report_spectrum(spectrum, [.5, 1.5], "Reference", region=region, ymax=20)
+    ax = fig.axes[0]
+    assert record["displayed_maximum"] == pytest.approx(maximum)
+    assert record["clipped"] is clipped
+    expected_note = "vertically clipped above 20" if clipped else "no vertical clipping"
+    assert expected_note in ax.texts[0].get_text()
+    assert ax.get_ylim()[0] < minimum
+    # The sidecar must remain valid even when the crop contains no sampled points.
+    write_json(tmp_path / "scale.json", record)
+    fig.savefig(tmp_path / "cropped.png")
 
 
 def test_static_2d_has_negative_contours_and_correct_orientation(tmp_path):
