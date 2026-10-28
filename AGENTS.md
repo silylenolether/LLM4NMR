@@ -2,19 +2,13 @@
 
 ## 1. Purpose
 
-- Prioritize identifying products, starting materials, and unknown compounds or fragments in reaction NMR spectra.
-- Evaluate the intended product as a candidate. Consider unexpected chemistry, starting-material impurities, workup contaminants, and storage changes when relevant.
+- Prioritize identifying products, starting materials, and unknown compounds, side products or fragments in reaction NMR spectra.
+- Evaluate the intended product as a candidate. Consider unexpected chemistry, starting-material impurities, workup contaminants, and storage changes when relevant. Hypothesize possible derived products structures and evaluate spectra evidence and unknown peaks against hypothesis.
 - Aim for conclusions that help decide what to isolate, remeasure, or investigate next.
 
 ## 2. Working together
 
-- The user is a synthetic organic chemistry PhD student with some programming experience.
-- Ask when instructions are ambiguous or missing experimental information could change the interpretation.
-- Explain code changes before editing, keep them simple, and report relevant checks afterward.
-- Use subagents for independent questions or cumbersome branches when helpful. Reconcile their conclusions against the evidence
-- When something fails, explain the likely cause and next step.
-- For NMR reports, emphasize assignments, numerical comparisons, spectra and practical improvements. Avoid repeating generic caveats about conversion, yield, extraction recovery or workup effects. State a limitation only when a specific overlap, missing connection or sample difference changes the interpretation or number being discussed.
-- Avoid defensive writing languages, such as what something does NOT say or what can NOT be inferred.
+- Avoid repetitive or defensive writing languages, such as what something does NOT say or what can NOT be inferred.
 
 ## 3. Project organization and shared reference
 
@@ -27,8 +21,7 @@ Use this organization for new work and read the references relevant to the task:
 | `Analysis/CL-XXX/` | Each reaction's reports, figures, processing settings, reaction-specific code, and processed data. |
 | `Scripts/` | Shared scripts for recurring processing and analysis tasks as they are established. |
 
-- After meaningful experiments are analyzed, summarize their conclusions in `NMR_REFERENCE.md`. Record experimental shifts of confirmed species with solvent, multiplicities/couplings where available, and source experiment for quick future comparison.
-- Keep supported or tentative conclusions clearly labeled. Keep detailed analysis in the individual reaction folder.
+- After meaningful experiments are analyzed, summarize their conclusions in `NMR_REFERENCE.md`. Record experimental shifts of confirmed species with solvent, multiplicities/couplings where available, and source experiment for quick future comparison. Keep it concise.
 - For Signals Notebook retrieval, use the shared `SignalsAPI` Python package described in `Scripts/SignalsAPI/README.md`. Use `NOTES` by default for experiment/NMR analysis, `INSPECT` for a metadata inventory, and `FULL` when original attachments are needed. Save analysis snapshots alongside the reaction's analysis files and check the manifest's retrieval status before using them.
 - Use documented corrections over superseded descriptions. Flag unresolved conflicts and check linked evidence before claiming to have inspected it.
 - When conclusions change, record the new evidence, identify what was superseded, and retain existing unknown-label mappings.
@@ -42,12 +35,12 @@ Use this organization for new work and read the references relevant to the task:
 
 ## 5. Spectrum processing, reusable scripts, and validation
 
-- Reuse shared processing and analysis scripts wherever suitable instead of writing a new program for every reaction. Check support for the acquisition type and whether the input is raw or already processed.
-- Keep general operations in shared scripts and reaction-specific settings and assignments in `Analysis/CL-XXX/`. These scripts may later become a common library; that development is a separate task.
+- Reuse shared processing and analysis scripts wherever suitable instead of writing a new program for every reaction.
+- Keep general operations in shared scripts and reaction-specific settings and assignments in `Analysis/CL-XXX/`.
 - Check axes, units, referencing, phase, and baseline. Save applied settings and inspect spectra before trusting automated peak lists, integrals, or fits.
-- Choose settings for the actual acquisition; do not copy numerical corrections from another dataset without checking applicability.
+- Choose settings for the actual acquisition, compare results from different settings; do not copy numerical corrections from another dataset without checking applicability.
 - Preserve access to data before consequential corrections. If a processing choice could change the conclusion, compare reasonable alternatives and report the effect.
-- Document dependencies and working commands. After code changes, run relevant checks and inspect representative figures and numerical outputs; report what passed or could not be checked.
+- Document dependencies and working commands. After code changes, run relevant checks and inspect representative figures and numerical outputs.
 - Validate reusable tools against a well-understood reference and a realistic difficult mixture. A successful script run does not establish a correct chemical assignment.
 
 ## 6. Assignment and confidence
@@ -68,22 +61,26 @@ Use the existing confidence language:
 
 - Retain stable unknown labels. Merge labels only with supporting evidence.
 - Use previous experiments of the same or similar reactions to guide candidate identification and recognize recurring species. Prioritize unknowns that recur across experiments, occur in substantial amounts, help distinguish structures or improve reaction/isolation yields.
-- Isolated, uninformative features below roughly 1% of a suitable main non-solvent component reference may be left uninvestigated and unlabeled in spectra. Use approximate integrated areas, with proton-count correction where known.
-- Check solvent, treatment, acquisition conditions, and normalization before comparing samples. Similar shifts across reactions do not establish a shared identity.
+- Isolated, uninformative features below roughly 1 to 2% of a suitable main non-solvent component reference may be left uninvestigated and unlabeled in spectra. Use approximate integrated areas, with proton-count correction where known.
 
 ## 8. Quantification when relevant
 
-- Use integrated areas with appropriate proton counts. Check numbers and units, and state missing inputs or assumptions that materially affect the result.
-- Explicitly disclose any significant baseline/background contribution or overlapping peak excluded or subtracted during integration. Identify the affected region and how it was handled, including a graph of fitted separation when used.
+- Use integrated areas with appropriate proton counts. Report **mass first, then mole amount**, e.g. **0.22 mg (0.72 µmol)**; name the tube/fraction/batch basis. Use proton equivalents for unknown proton counts.
+- Default qNMR standard: **TMB (1,3,5-trimethoxybenzene), delivered in CDCl₃ solution**. Use the **TMB mass in grams supplied in the experimental notes**. “Quant” is a filename cue; ask only for missing dose information.
+- Use one rounded value when absolute/relative amount variation is **less than ±5% of its center**; retain meaningful wider ranges. Evaluate unrounded values and keep the full results/basis in supporting files.
 
 ## 9. References and reporting
 
-- Prefer primary papers or patents and verify the compound and solvent. Give the source link, compound identifier, and exact page/section or spectrum number in the main text or named supporting information (SI).
-- Lead with the conclusion. For substantial analyses, include annotated spectra and a compact assignment table; make normalization and plotting scales clear.
-- Begin substantial reports with an executive summary, followed by clearly titled, detailed sections and a contents list so the reader can choose the level of detail.
-- Always include processed, labeled spectra on one continuous chemical-shift axis, cropping empty outer margins only; do not use segmented or broken-axis views. Normalize peak height to the largest suitable non-solvent peak and name the reference peak and value. Retain the complete processed data and explicitly mark any vertical clipping.
-- Suggest practical follow-ups that would distinguish the remaining possibilities.
+- Follow [the report template](Analysis/report_template.md) and [CL-034 example](Analysis/CL-034/CL-034_report.md). Maintain **one main report per experiment**, sectioned by aliquot/sample, combining same-tube 1D/2D evidence and writing shared content once. Column/focused supplements are allowed; CL-000 uses one report per batch.
+- Lead with species, amounts, concise confidence/evidence, then interpretation and attention items. Include a contents list and executive species table with **SM/product always present**. Rank by amount, promote products/interesting species, then confidence; comments only when useful. For grouped unknowns, name the largest individual marker or a few close in size.
+- Label standard/common solvents on spectra; omit routine solvents from the species table, include chemically informative ones, and mention substantial residuals after the table. Label meaningful minor/mixed regions too, using tentative wording when appropriate.
+- Include processed, labeled spectra on **continuous chemical-shift axes**, cropping only empty outer margins. Name the largest suitable non-solvent height reference for overviews; use a declared common area scale for comparisons. Mark vertical clipping and retain complete processed data.
+- For multiple aliquots, different preparations from one material, or same-tube repeats **>1 day apart**, include an amount table and normalized overlay for comparison of species amount; put common denominators in headers. For little-changed storage repeats, use a few concise sentences.
+- Use **RDKit structures with peak shifts and tentative peak-to-atom assignments labeled on the drawing**, plus integration/literature comparison if availiable. Include detailed comparison in a table for clarity. Give species around **>5% of the largest interesting species** detailed attention (exclude solvents/standard/deliberately excess reagents); smaller intended products still matter. Default precision: **¹H two decimals, ¹³C one, J one**.
+- End with **Sample record and supporting checks**: integration backgrounds/overlap separation **first**, then concise sample history/corrections, acquisition/standard details, and other checks. Use compact integration grids and larger complex-overlap panels; keep routine calculations, software and validation logs in supporting files.
+- Include **Other points worth your attention** when useful, and practical discriminating next steps. Avoid repeated notes and defensive filler; state specific limitations once beside the affected result.
+- Prefer primary papers/patents; verify compound and solvent and cite the exact compound identifier and main-text/SI page or spectrum number.
 
 ## 10. Independent review
 
-- Use a subagent to challenge difficult or consequential assignments independently. Ask it to check contradictions and alternative structures. Resolve disagreements using the evidence and report material uncertainty.
+- Use a subagent to challenge difficult or consequential assignments independently. Ask it to check contradictions and alternative structures. Do not provide previous results or bais to maintain independency.
