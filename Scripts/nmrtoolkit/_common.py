@@ -80,3 +80,10 @@ def passband(p, obsx, dx):
         return None
     half = float(p["x_sweep_clipped"]) / obsx / 2
     return [float(p["x_offset"]) - half + dx, float(p["x_offset"]) + half + dx]
+
+
+def end_taper(size, fraction):
+    """Linear end taper over the final ``fraction`` of ``size`` points (ones when zero)."""
+    if fraction == 0:
+        return np.ones(size)
+    return np.minimum(1, (size - np.arange(size)) / (fraction * size))

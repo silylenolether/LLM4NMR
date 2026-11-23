@@ -39,48 +39,58 @@ def _maps(spectrum, names):
     return names
 
 
-def region_maxima(spectrum, proton_region, carbon_region, *, map_names=None, absolute=False):
+def _signed_map(spectrum, name):
+    return spectrum.metadata.get("map_kinds", {}).get(name) == "signed absorption"
+
+
+def region_maxima(spectrum, proton_region, carbon_region, *, map_names=None, absolute=None):
     """Return one measured extremum per map in a declared proton/carbon box.
 
-    The default selects the largest signed value. With ``absolute=True``, select
+    For a declared signed-absorption map, the default searches either sign;
+    legacy maps retain the largest-value default. With ``absolute=True``, select
     the largest absolute value and report its original sign. Equal extrema use
     the first grid point in ascending carbon/proton order. ``on_boundary`` means
     the maximum touches an edge of the selected grid, including one-bin boxes.
     No local background, significance, or chemical identity is inferred.
     """
     _heteronuclear(spectrum)
-    if not isinstance(absolute, bool):
+    if absolute is not None and not isinstance(absolute, bool):
         raise ValueError("absolute must be true or false")
     ix, hr, selected_h = _selection(spectrum.ppm_x, proton_region, "proton_region")
     iy, cr, selected_c = _selection(spectrum.ppm_y, carbon_region, "carbon_region")
     results = {}
     for name in _maps(spectrum, map_names):
         box = spectrum.maps[name][np.ix_(iy, ix)]
-        row, column = np.unravel_index(np.argmax(np.abs(box) if absolute else box), box.shape)
+        use_abs = _signed_map(spectrum, name) if absolute is None else absolute
+        row, column = np.unravel_index(np.argmax(np.abs(box) if use_abs else box), box.shape)
         results[name] = dict(
             proton_ppm=float(spectrum.ppm_x[ix[column]]),
             carbon_ppm=float(spectrum.ppm_y[iy[row]]), intensity=float(box[row, column]),
             on_boundary=bool(row in (0, len(iy)-1) or column in (0, len(ix)-1)),
-            selection="absolute_maximum" if absolute else "maximum",
+            selection="absolute_maximum" if use_abs else "maximum",
             proton_region=hr.copy(), carbon_region=cr.copy(),
             selected_proton_region=selected_h.copy(), selected_carbon_region=selected_c.copy(),
             sample_shape=[len(iy), len(ix)])
     return results
 
 
-def strip_profile(spectrum, region, *, along="carbon", map_name="sensitive", reduction="max"):
+def strip_profile(spectrum, region, *, along="carbon", map_name="sensitive", reduction=None):
     """Return a full-axis profile across a band of the opposite nucleus.
 
     ``along='carbon'`` selects a proton band; ``along='proton'`` selects a carbon
     band. ``max`` is the signed maximum and ``sum`` the signed sum across that
     band. The requested and actual sampled band and its point count are retained.
     All returned arrays are independent Python lists ready for JSON export.
+    Signed-absorption maps default to ``absmax``: greatest absolute value with
+    its original sign. Legacy maps default to ``max``; explicit choices persist.
     """
     _heteronuclear(spectrum)
     if along not in ("carbon", "proton"):
         raise ValueError("along must be 'carbon' or 'proton'")
-    if reduction not in ("max", "sum"):
-        raise ValueError("reduction must be 'max' or 'sum'")
+    if reduction is None:
+        reduction = "absmax" if _signed_map(spectrum, map_name) else "max"
+    if reduction not in ("max", "sum", "absmax"):
+        raise ValueError("reduction must be 'max', 'sum' or 'absmax'")
     _maps(spectrum, [map_name])
     selection_axis = spectrum.ppm_x if along == "carbon" else spectrum.ppm_y
     indices, requested, selected = _selection(selection_axis, region, "profile region")
@@ -89,7 +99,11 @@ def strip_profile(spectrum, region, *, along="carbon", map_name="sensitive", red
         axis, band, reduce_axis = spectrum.ppm_y, values[:, indices], 1
     else:
         axis, band, reduce_axis = spectrum.ppm_x, values[indices, :], 0
-    profile = np.max(band, axis=reduce_axis) if reduction == "max" else np.sum(band, axis=reduce_axis)
+    if reduction == "absmax":
+        extrema = np.argmax(np.abs(band), axis=reduce_axis, keepdims=True)
+        profile = np.take_along_axis(band, extrema, axis=reduce_axis).squeeze(axis=reduce_axis)
+    else:
+        profile = np.max(band, axis=reduce_axis) if reduction == "max" else np.sum(band, axis=reduce_axis)
     return dict(along=along, map_name=map_name, reduction=reduction,
                 selection_axis="proton" if along == "carbon" else "carbon",
                 region=requested, selected_region=selected, selected_points=len(indices),

@@ -18,31 +18,39 @@ def fista_reconstruct(acquired, indices, grid_size, threshold, iterations=180):
     A unitary FFT makes the gradient Lipschitz constant one. Each F2 column gets
     lambda=threshold*max(abs(schedule_fft)); the returned residual is measured
     before the final F1 display window, not a confidence interval.
+    Optional shape (increments, F2, 2) groups the two hypercomplex F2
+    quadratures under one Euclidean shrinkage factor (group L1 penalty).
+    This preserves covariance under F2 phase rotations and signed amplitudes.
     """
     acquired = np.asarray(acquired, dtype=np.complex64)
     indices = np.asarray(indices)
     grid_size = integer(grid_size, "grid_size", 2)
     iterations = integer(iterations, "iterations", 1)
-    if (acquired.ndim != 2 or len(acquired) < 2 or not np.isfinite(acquired).all()
+    if (acquired.ndim not in (2, 3) or (acquired.ndim == 3 and acquired.shape[-1] != 2)
+            or len(acquired) < 2 or not np.isfinite(acquired).all()
             or indices.shape != (len(acquired),) or not np.issubdtype(indices.dtype, np.integer)
             or len(np.unique(indices)) != len(indices) or indices.min() < 0
             or indices.max() >= grid_size):
         raise ValueError("Acquired rows must match unique, in-range integer schedule indices")
     if not np.isfinite(threshold) or not 0 < threshold < 1:
         raise ValueError("Reconstruction threshold fraction must be between zero and one")
-    padded = np.zeros((grid_size, acquired.shape[1]), np.complex64)
+    padded = np.zeros((grid_size, *acquired.shape[1:]), np.complex64)
     padded[indices] = acquired
     spectrum = fft(padded, axis=0, norm="ortho", workers=2)
     current = spectrum.copy()
     momentum = spectrum.copy()
     t = 1.
-    lam = threshold * np.max(np.abs(spectrum), axis=0, keepdims=True)
+    def group_magnitude(values):
+        if values.ndim == 3:
+            return np.sqrt(np.sum(np.abs(values)**2, axis=-1, keepdims=True))
+        return np.abs(values)
+    lam = threshold * np.max(group_magnitude(spectrum), axis=0, keepdims=True)
     for _ in range(iterations):
         trial_time = ifft(momentum, axis=0, norm="ortho", workers=2)
         difference = np.zeros_like(trial_time)
         difference[indices] = trial_time[indices]-acquired
         step = momentum-fft(difference, axis=0, norm="ortho", workers=2)
-        magnitude = np.abs(step)
+        magnitude = group_magnitude(step)
         updated = step*np.maximum(1-lam/np.maximum(magnitude, 1e-30), 0)
         t_new = (1+np.sqrt(1+4*t*t))/2
         momentum = updated+(t-1)/t_new*(updated-current)

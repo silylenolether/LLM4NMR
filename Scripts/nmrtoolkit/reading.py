@@ -7,6 +7,7 @@ these are big-endian doubles in the JDF header's declared time units.
 from dataclasses import dataclass
 from pathlib import Path
 import struct
+import re
 import numpy as np
 from nmrglue.fileio import jeol
 from nmrglue.fileio.bruker import reorder_submatrix
@@ -58,17 +59,22 @@ def _mode(h, p):
                   and tuple(units[1][1:]) == (1, "second")
                   and units[1][0] in {"none", "milli", "micro", "nano"}
                   and p.get("x_domain") == "Proton" and p.get("y_domain") == "Carbon13"
-                  and h["data_axis_ranged"][:2] == ["ranged", "listed"]
-                  and h["submatrix_edge"] == 32 and p.get("nus_mode") == "poissongap")
+                  and h["submatrix_edge"] == 32)
+        nus = (h["data_axis_ranged"][:2] == ["ranged", "listed"]
+               and p.get("nus_mode") == "poissongap")
+        uniform = (h["data_axis_ranged"][:2] == ["ranged", "ranged"]
+                   and p.get("sampling") == "Linear" and "nus_mode" not in p)
         if (common and experiment == "hsqc.jxp" and axes == ["complex", "complex"]
                 and h["reversed"][:2] == [False, False] and p.get("pn_type") == "y"
                 and p.get("multiplicity_edit") == "TRUE"
-                and p.get("multiplicity_edit_mode") == "up_down" and p.get("edit_multiplier") == 2):
-            return "hsqc_nus", None
-        if (common and experiment == "hmbc_pfg.jxp" and axes == ["real_complex", "real_complex"]
+                and p.get("multiplicity_edit_mode") == "up_down" and p.get("edit_multiplier") == 2
+                and (nus or uniform)):
+            return "hsqc_nus" if nus else "hsqc_uniform", None
+        if (common and nus and experiment == "hmbc_pfg.jxp" and axes == ["real_complex", "real_complex"]
                 and h["reversed"][:2] == [False, True]):
             return "hmbc_nus", None
-        return "unsupported", "HSQC/HMBC acquisition does not match the validated NUS encoding"
+        return "unsupported", ("HSQC/HMBC acquisition does not match the validated NUS encoding "
+                               "or the audited uniform edited-HSQC encoding")
     timed = all(u[2] == "second" for u in units)
     if dims == 1 and axes == ["complex"] and timed and h["data_format"] == "one_d":
         if p.get("x_domain") != "Proton":
@@ -161,19 +167,20 @@ def read_jdf(path):
     if summary["mode"] == "1d_fid":
         if nsections != 2:
             raise ValueError("A complex proton FID requires exactly two data sections")
-        re, im = values.reshape(2, nx)
-        if np.any(re[valid_x:] != 0) or np.any(im[valid_x:] != 0):
+        real, im = values.reshape(2, nx)
+        if np.any(real[valid_x:] != 0) or np.any(im[valid_x:] != 0):
             raise ValueError("Points after the valid 1D FID must be zero padding")
         summary.update(valid_points=valid_x, padded_points=nx-valid_x)
-        return JDFData(h, p, re[:valid_x] - 1j * im[:valid_x], summary)
+        return JDFData(h, p, real[:valid_x] - 1j * im[:valid_x], summary)
     mode = summary["mode"]
-    label = {"cosy_nus": "COSY", "hsqc_nus": "HSQC", "hmbc_nus": "HMBC"}[mode]
+    hsqc = mode in {"hsqc_nus", "hsqc_uniform"}
+    label = {"cosy_nus": "COSY", "hsqc_nus": "HSQC", "hsqc_uniform": "HSQC", "hmbc_nus": "HMBC"}[mode]
     if mode == "cosy_nus" and valid_x != nx:
         raise ValueError("Direct-axis padding in COSY has not been validated")
     ny = int(h["data_points"][1])
     valid = int(h["data_offset_stop"][1]) + 1
     edge = int(h["submatrix_edge"])
-    expected_sections = 4 if mode == "hsqc_nus" else 2
+    expected_sections = 4 if hsqc else 2
     if nsections != expected_sections or h["data_offset_start"][1] != 0 or not 1 <= valid <= ny:
         raise ValueError(f"Unsupported {label} quadrature or indirect data bounds")
     if edge < 1 or nx % edge or ny % edge:
@@ -183,14 +190,48 @@ def read_jdf(path):
         raise ValueError(f"Rows after the valid {label} increments must be zero padding")
     if any(np.any(a[:, valid_x:] != 0) for a in sections):
         raise ValueError(f"Points after the valid {label} direct FID must be zero padding")
-    indices, n = decode_schedule(raw, h, p, valid)
+    if mode == "hsqc_uniform":
+        sw = float(p["y_sweep"])
+        scale = {"none": 1., "milli": 1e-3, "micro": 1e-6, "nano": 1e-9}[h["units"][1][0]]
+        if (p.get("y_points") != valid or valid < 2 or not np.isfinite(sw) or sw <= 0
+                or not np.isfinite([h["data_axis_start"][1], h["data_axis_stop"][1]]).all()
+                or h["data_axis_start"][1] != 0
+                or abs(h["data_axis_stop"][1] * scale * sw - (valid - 1)) > 1e-5):
+            raise ValueError("Uniform HSQC time-axis bounds must agree with y_points and y_sweep")
+        indices, n = np.arange(valid), valid
+    else:
+        indices, n = decode_schedule(raw, h, p, valid)
     summary.update(valid_increments=valid, original_grid=n, padded_rows=ny - valid,
                    sampling_percent=100 * valid / n)
-    if mode in {"hsqc_nus", "hmbc_nus"}:
+    if hsqc or mode == "hmbc_nus":
         summary.update(valid_points=valid_x, padded_points=nx-valid_x)
-    if mode == "hsqc_nus":
+    if hsqc:
         signal = np.asarray([(sections[i] - 1j * sections[i+1])[:valid, :valid_x]
                              for i in (0, 2)])
+        # Numeric pulse parameters omit the nested phase lists. Inspect the
+        # embedded source as data, never execute it, and fail closed for signed
+        # processing if it does not establish this channel convention.
+        start, length = h.get("context_start", 0), h.get("context_length", 0)
+        context = raw[start:start+length] if 0 <= start and 0 < length <= len(raw)-start else b""
+        # Consume quoted strings before comments: "--" inside a string is not
+        # a comment, and quoted examples must not satisfy a code fingerprint.
+        code = re.sub(rb'"(?:\\.|[^"\\])*"|--[^\r\n]*', b"", context)
+        compact = re.sub(rb"\s+", b"", code)
+        evidence = {
+            "complex_collection": b"collectCOMPLEX,OBSCOMPLEX,IRR;" in compact,
+            "nested_carbon_phase": b"phase_2=({{0,180},{90,270}}).ystep(180%2);" in compact,
+            "receiver_phase_cycle": b"phase_acq=({90,2(270),90,2(270,90,90,270),90,2(270),90}).ystep(180%2);" in compact,
+            "opposite_decode_gradients": b"FGZ.AMP.{{grad_d_amp},{-grad_d_amp}}" in compact,
+            "half_dwell_evolution": compact.count(b"t1ystep1/(2*y_sweep);") == 2,
+        }
+        summary["phase_sensitive_encoding"] = dict(verified=all(evidence.values()), checks=evidence,
+            convention="P=section0-i*section1; N=i*(section2-i*section3); C=(P+N)/2; S=(P-N)/(2i)")
+        if context:
+            from .jeol_metadata import digital_filter_metadata
+            try:
+                summary["digital_filter"] = digital_filter_metadata(raw, h)
+            except ValueError as exc:
+                summary["digital_filter"] = {"error": str(exc)}
     else:
         signal = (sections[0] - 1j * sections[1])[:valid, :valid_x]
     return JDFData(h, p, signal, summary, indices, n)
