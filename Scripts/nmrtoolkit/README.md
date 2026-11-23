@@ -1,23 +1,25 @@
 # LLM4NMR toolkit
 
-Small independent Python tools for JEOL proton FIDs, audited magnitude COSY,
-HSQC and HMBC acquisitions, measurements, figures, and an interactive spectrum viewer.
+Small independent Python tools for JEOL proton FIDs, magnitude COSY/HMBC,
+multiplicity-edited HSQC, measurements, figures, and an interactive spectrum viewer.
+
+For signed HSQC, add a `phase` block to the processing recipe and calibrate the
+sign against known peaks. See the [processing guide](../../Docs/nmrtoolkit/HSQC_PROCESSING.md)
+and [mathematical and acquisition basis](../../Docs/nmrtoolkit/HSQC_THEORY.md).
 
 For detailed numerical workflows and the division between analysis decisions
-and code, see the [¹H/2D workflow, function guide and code review](PROTON_PROCESSING.md).
-It includes a runnable [apodization comparison](PROTON_PROCESSING.md#apodization-comparison-before-selecting-a-recipe)
+and code, see the [¹H/2D workflow, function guide and code review](../../Docs/nmrtoolkit/PROTON_PROCESSING.md).
+It includes a [worked apodization comparison](../../Docs/nmrtoolkit/PROTON_PROCESSING.md#apodization-comparison-before-selecting-a-recipe)
 before selecting 1D line broadening, with saved trials, noise/width/J/area checks
 and distinct assistant/code responsibilities.
 
-See the [2D workflow section](PROTON_PROCESSING.md#6-typical-2d-workflows-in-this-project)
+See the [2D workflow section](../../Docs/nmrtoolkit/PROTON_PROCESSING.md#6-typical-2d-workflows-in-this-project)
 for COSY/HSQC/HMBC processing, reference choices, and correlation/strip extraction.
 
-In the full local research workspace, the validation report at
-`Scripts/nmrtoolkit_validation/REPORT.md` records the tested spectra, numerical
-checks, inspected figures, and remaining limitations. That report, the project
-spectra/recipes used in examples below, and saved viewer states are excluded from
-the code-only Git repository. Setup from a clone is under
-[Environment and verification](#environment-and-verification).
+The lab workspace holds the acquisition files, recipes, validation records
+and viewer states for the experimental examples below. A fresh clone can
+run the [signed HSQC tests with generated data](../../Docs/nmrtoolkit/HSQC_PROCESSING.md#verification-with-generated-data).
+See [Environment and verification](#environment-and-verification) for setup.
 
 ## Start here
 
@@ -181,10 +183,12 @@ or hypotheses and do not automatically establish identity.
   signs. It keeps the grid FFT and two FISTA reconstructions with no symmetry
   imposed. Reconstruction and zero filling do not improve native resolution.
   Weak one-sided spots and solvent streaks are not automatically assigned.
-- Audited P/N HSQC and two-plane HMBC NUS can be processed with `mode: "hsqc"`
-  or `mode: "hmbc"`. Their output is magnitude data, with explicit reference
-  shifts and preserved comparison maps. Other unvalidated encodings fail
-  explicitly. Withdrawn
+- Edited P/N HSQC supports NUS and uniform sampling with `mode: "hsqc"`
+  and a calibrated `phase` block. The processor checks the pulse encoding,
+  applies the specified receiver-delay correction, and retains signed absorption
+  and quadrature-norm comparison maps. NUS recipes that omit `phase` select
+  legacy magnitude processing. Two-plane HMBC NUS (`mode: "hmbc"`) produces
+  magnitude maps. All paths record the axis references. Withdrawn
   `CL-022-090926-1Col11to12` datasets are excluded from command processing.
   Reference/unknown labels retain the project's confidence language.
 
@@ -253,13 +257,12 @@ Tcl/Tk initialization was unusable. Processing and headless plots do not import 
 .\Scripts\setup_nmr.ps1 -Python 'C:\path\to\Python312\python.exe'
 .\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe Scripts\nmrtoolkit_validation\validate_project.py
 ```
 
-Tests cover numerical primitives, malformed input, real decoder fixtures,
-integrals/fits, storage, display-only state, and an actual Qt render. The project
-validation script checks saved outputs and all original-file hashes. Its checks
-are processing benchmarks, not new experiments or a chemical reassignment.
+Tests cover numerical primitives, malformed input, integrals and fits,
+storage, display-only state, and Qt rendering. The signed HSQC tests generate
+FIDs and metadata in memory. Additional decoder comparisons run when their
+local source spectra and audit arrays are available.
 
 Libraries: [nmrglue](https://github.com/jjhelmus/nmrglue),
 [SciPy](https://docs.scipy.org/doc/scipy/),

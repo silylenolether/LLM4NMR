@@ -1,4 +1,4 @@
-# This repository tracks shared code and its supporting configuration only.
+# This repository tracks shared code, documentation and supporting configuration.
 # New root-level files/folders stay local until explicitly allowed here.
 /*
 !/.gitignore
@@ -8,6 +8,7 @@
 !/pyproject.toml
 !/requirements-lock.txt
 !/Scripts/
+!/Docs/
 
 # Python environments and generated caches, anywhere in the repository.
 .venv/
@@ -26,6 +27,8 @@ dist/
 APIKey.txt
 
 # Project-specific validation, retrieved records, and downloaded references.
+/Docs/nmrtoolkit/HSQC_VALIDATION.md
+/Docs/nmrtoolkit/hsqc_independent_review.md
 /Scripts/nmrtoolkit_validation/
 /Scripts/SignalsAPI/output/
 /Scripts/SignalsAPI/validation/

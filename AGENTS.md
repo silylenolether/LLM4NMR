@@ -2,13 +2,14 @@
 
 ## 1. Purpose
 
-- Prioritize identifying products, starting materials, and unknown compounds, side products or fragments in reaction NMR spectra.
+- Prioritize identifying/quantifying products, starting materials, and unknown compounds, side products or fragments in NMR spectra.
 - Evaluate the intended product as a candidate. Consider unexpected chemistry, starting-material impurities, workup contaminants, and storage changes when relevant. Hypothesize possible derived products structures and evaluate spectra evidence and unknown peaks against hypothesis.
 - Aim for conclusions that help decide what to isolate, remeasure, or investigate next.
 
 ## 2. Working together
 
-- Avoid repetitive or defensive writing languages, such as what something does NOT say or what can NOT be inferred.
+- Avoid repetitive or defensive writing languages, such as what something does NOT say or what can NOT be inferred. Check your report against these languages and formatting everytime.
+- Avoid over interpreating small mass/mole/integration differences. ALL measurements have inherent errors.
 
 ## 3. Project organization and shared reference
 
@@ -17,12 +18,14 @@ Use this organization for new work and read the references relevant to the task:
 | Location | Purpose |
 |---|---|
 | `RawSpectra/` | Original spectra. |
+| `Resources/` | Local reference materials (inventories, collaborator reports, additional information etc.). |
 | `NMR_REFERENCE.md` | One project-wide reference covering meaningful experiments across all reactions. |
 | `Analysis/CL-XXX/` | Each reaction's reports, figures, processing settings, reaction-specific code, and processed data. |
 | `Scripts/` | Shared scripts for recurring processing and analysis tasks as they are established. |
 
-- After meaningful experiments are analyzed, summarize their conclusions in `NMR_REFERENCE.md`. Record experimental shifts of confirmed species with solvent, multiplicities/couplings where available, and source experiment for quick future comparison. Keep it concise.
+- After meaningful experiments are analyzed, summarize their conclusions in `NMR_REFERENCE.md`. Follow instructions/formatting there. Keep it concise.
 - For Signals Notebook retrieval, use the shared `SignalsAPI` Python package described in `Scripts/SignalsAPI/README.md`. Use `NOTES` by default for experiment/NMR analysis, `INSPECT` for a metadata inventory, and `FULL` when original attachments are needed. Save analysis snapshots alongside the reaction's analysis files and check the manifest's retrieval status before using them.
+- By default, fetch new raw NMR spectra from the connected Gmail account pipchemistry (auto-forwarded, typically `.jdf` plus an auto-plot `.pdf`) in read-only mode using your available Gmail plugin/tool. Save raw spectrum files (e.g., `.jdf`) into `RawSpectra/`, without overwriting existing files.
 - Use documented corrections over superseded descriptions. Flag unresolved conflicts and check linked evidence before claiming to have inspected it.
 - When conclusions change, record the new evidence, identify what was superseded, and retain existing unknown-label mappings.
 
@@ -41,7 +44,7 @@ Use this organization for new work and read the references relevant to the task:
 - Choose settings for the actual acquisition, compare results from different settings; do not copy numerical corrections from another dataset without checking applicability.
 - Preserve access to data before consequential corrections. If a processing choice could change the conclusion, compare reasonable alternatives and report the effect.
 - Document dependencies and working commands. After code changes, run relevant checks and inspect representative figures and numerical outputs.
-- Validate reusable tools against a well-understood reference and a realistic difficult mixture. A successful script run does not establish a correct chemical assignment.
+- Validate reusable tools against a well-understood reference and a realistic difficult mixture.
 
 ## 6. Assignment and confidence
 
@@ -52,21 +55,21 @@ Use the existing confidence language:
 - **Tentative:** a plausible structure with important evidence or connections missing.
 - **Unidentified:** a reproducible signal or pattern without a defensible identity.
 
-- Evaluate complete patterns: shifts, multiplicities, shared couplings, proton counts, symmetry, and available 2D correlations.
+- Evaluate complete patterns: shifts, multiplicities, shared couplings, proton counts, and 2D correlations, etc.
 - Separate observations, fragments, complete structures, and proposed formation pathways. Check solvents, standards, satellites, known impurities, and artifacts before proposing an identity.
 - Explain both supporting and conflicting evidence.
-- Consider meaningful alternatives and identify what would distinguish them. State alternative assignments when confidence is low.
+- Consider meaningful alternatives. State alternative assignments when confidence is low.
 
 ## 7. Unknowns and sample comparisons
 
 - Retain stable unknown labels. Merge labels only with supporting evidence.
 - Use previous experiments of the same or similar reactions to guide candidate identification and recognize recurring species. Prioritize unknowns that recur across experiments, occur in substantial amounts, help distinguish structures or improve reaction/isolation yields.
-- Isolated, uninformative features below roughly 1 to 2% of a suitable main non-solvent component reference may be left uninvestigated and unlabeled in spectra. Use approximate integrated areas, with proton-count correction where known.
+- Isolated, uninformative features below roughly 2% of a suitable main non-solvent/standard component reference may be left uninvestigated and unlabeled. Use approximate integrated areas, with proton-count correction where known.
 
 ## 8. Quantification when relevant
 
 - Use integrated areas with appropriate proton counts. Report **mass first, then mole amount**, e.g. **0.22 mg (0.72 µmol)**; name the tube/fraction/batch basis. Use proton equivalents for unknown proton counts.
-- Default qNMR standard: **TMB (1,3,5-trimethoxybenzene), delivered in CDCl₃ solution**. Use the **TMB mass in grams supplied in the experimental notes**. “Quant” is a filename cue; ask only for missing dose information.
+- Default qNMR standard: **TMB (1,3,5-trimethoxybenzene), delivered in CDCl₃ solution**. Use the **TMB mass in grams supplied in the experimental notes**. “Quant” is a filename cue in FID .jdf files; ask only for missing dose information.
 - Use one rounded value when absolute/relative amount variation is **less than ±5% of its center**; retain meaningful wider ranges. Evaluate unrounded values and keep the full results/basis in supporting files.
 
 ## 9. References and reporting
@@ -83,4 +86,7 @@ Use the existing confidence language:
 
 ## 10. Independent review
 
-- Use a subagent to challenge difficult or consequential assignments independently. Ask it to check contradictions and alternative structures. Do not provide previous results or bais to maintain independency.
+- Run independent subagent reviews before finalizing each experiment report:
+  - **Blind *de novo* assigner:** Provide only processed peak lists, integrals, 2D correlations, and the reaction scheme (no draft report or prior hypotheses) to assign species independently and diff against the main report.
+  - **Red-team reviewer:** Challenge *Supported* and *Tentative* calls by proposing alternative structures/side products and searching for contradicting shifts, couplings, or integrals.
+  - **Report & figure QA:** Visually inspect generated figures and audit the final report against this file and [the report template](Analysis/report_template.md) (label readability, clipping markers, precision, unknown-label consistency, and no defensive filler).
