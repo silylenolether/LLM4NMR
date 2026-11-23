@@ -11,13 +11,11 @@ import io
 import json
 from pathlib import Path
 import shutil
-import sys
+import tempfile
 import unittest
-import uuid
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from SignalsAPI import (AmbiguousExperimentError, FULL, INSPECT, NOTES, SignalsClient,
                         SignalsError, load_snapshot, retrieve_experiment)
 from SignalsAPI.client import unpack_bulk
@@ -114,16 +112,9 @@ class FakeNotebook:
 
 class RetrievalTests(unittest.TestCase):
     def setUp(self):
-        # Ordinary folders inherit usable workspace ACLs on sandboxed Windows.
-        self.root = Path(__file__).resolve().parent / "tmp"
-        self.folder = self.root / uuid.uuid4().hex
-        self.folder.mkdir(parents=True)
-        self.addCleanup(self.cleanup)
-
-    def cleanup(self):
-        if not self.folder.resolve().is_relative_to(self.root.resolve()):
-            raise AssertionError("Test cleanup escaped its output root")
-        shutil.rmtree(self.folder)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
 
     def test_name_resolution_rejects_ambiguity_and_checks_eid_owner(self):
         client = SignalsClient(key="offline-only")

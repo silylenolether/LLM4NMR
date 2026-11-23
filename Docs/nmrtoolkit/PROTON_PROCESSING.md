@@ -1,8 +1,4 @@
-# Shared-code review and NMR processing: assistant and code roles
-
-Reviewed **23 October 2026**. The shared packages are useful and reasonably compact.
-Recommendation 1 below is implemented. The remaining recommendations are proposals;
-memory and speed optimizations are deferred while the code runs comfortably on this computer.
+# NMR processing and measurement with the shared toolkit
 
 **The division of work:** you provide the experimental context; I choose and
 review the analysis approach; the Python code performs the numerical operations
@@ -10,24 +6,22 @@ and its implemented checks. The recipe connects those decisions to the calculati
 Below, **“I” means the assistant working in this chat**, and **“code” means the
 shared toolkit and its numerical libraries**.
 
-Contents: [recommendations](#1-next-code-changes), [roles and detailed workflow](#2-workflow),
+Contents: [required inputs](#1-required-inputs), [roles and detailed workflow](#2-workflow),
 [functions](#3-what-each-part-does), [code examples](#4-code-and-small-examples),
 [saved files](#5-what-to-inspect), [2D workflows](#6-typical-2d-workflows-in-this-project),
 [documentation checks](#7-documentation-checks).
 
-## 1. Next code changes
+## 1. Required inputs
 
-| Priority | Change | Evidence and intended benefit |
-|---|---|---|
-| 1 — implemented | Tighten phase-quality validation and reporting | [processing.py](../../Scripts/nmrtoolkit/processing.py) requires finite positive `max_rms` and `max_anchor_residual_deg` limits. Anchor diagnostics record the number of anchors, whether a consistency check is available, and the residual degrees of freedom. Two-anchor recipes remain supported with their existing calculations. |
-| 2 | Reduce 2D map memory | [models.py](../../Scripts/nmrtoolkit/models.py) converts float32 maps to float64; [storage.py](../../Scripts/nmrtoolkit/storage.py) loads every map even for a one-map static export. Nine 2048×8192 maps grow from **576 to 1,152 MiB**, before extra copies. Preserve supplied float32 precision and offer selected-map loading for static exports; retain complete saved data and viewer-state checks. |
-| 3 | Read and hash each JDF once | [cli.py](../../Scripts/nmrtoolkit/cli.py) pre-inspects, then the processor reads again; each route also rereads for the hash. Currently **four full-file reads**. First hash the bytes already loaded, then reuse the validated acquisition while preserving existing path-based calls. |
-| 4 | Make Signals cache writes recoverable | [snapshots.py](../../Scripts/SignalsAPI/snapshots.py) skips unreadable cached manifests during retrieval. [client.py](../../Scripts/SignalsAPI/client.py) writes JSON directly to its destination. Writing to a temporary file before replacement would protect an existing cache entry if the write is interrupted. |
-| 5 | Consolidate viewer refreshes | In [viewer.py](../../Scripts/nmrtoolkit/viewer.py), callbacks and explicit calls both redraw labels. Synthetic checks found **2 redraws for Fit Y, 3 for Focus, 5 for Reset**. Finish each action with one refresh while retaining toolbar callbacks. |
+Install the toolkit from the repository root using the
+[environment instructions](../../Scripts/nmrtoolkit/README.md#environment-and-verification).
+The synthetic Fourier-transform, sampling-grid, and signed-crosspeak examples
+below run in that environment. Each creates its input arrays in memory.
 
-Keep the different complex-phase fits, absorptive measurement fits, and 2D
-comparison maps: each serves a distinct scientific check. Changes to array
-precision or loading should rerun the existing numerical and display regressions.
+For an acquired spectrum, supply a supported JEOL JDF and a JSON recipe.
+The gamma-butyrolactone (GBL) case study uses a lab reference acquisition and
+its processing, integration, and fitting settings. The tables can be read on
+their own. Repeating that case study requires the lab files named in the example.
 
 ## 2. Workflow
 
@@ -138,12 +132,12 @@ recipe. It has no FFT or automatic reprocessing step.
 
 | Measurement stage / function | My role: inputs and decisions | Code's role: operation and result |
 |---|---|---|
-| **Select regions** — `_region`, `_exclusions`, `_segments` | Choose the signal window and identify specific overlaps to exclude. | Validate bounds and subtract excluded intervals from the integration window. Excluded gaps remain separate rather than being bridged by integration. |
-| **Local background** — `_flank_baseline` | Choose two suitable regions outside and on opposite sides of the signal. | Calculate a median ppm and median intensity in each flank. Join those two anchor points with a straight line `b(x)`. This estimates the local residual background even when global baseline correction was used earlier. |
-| **Area calculation** — `_area` | Check that the window includes the intended signal and that any missing/overlapping part is handled explicitly. | Interpolate intensity at interval endpoints and use trapezoidal integration. Return `raw = integral(y dx)`, `background = integral(b dx)`, and `net = raw - background`, in intensity·ppm. |
+| **Select regions** — `ppm_range`, `_exclusions`, `included_segments` | Choose the signal window and identify specific overlaps to exclude. | Validate bounds and subtract excluded intervals from the integration window. Excluded gaps remain separate rather than being bridged by integration. |
+| **Local background** — `flank_baseline` | Choose two suitable regions outside and on opposite sides of the signal. | Calculate a median ppm and median intensity in each flank. Join those two anchor points with a straight line `b(x)`. This estimates the local residual background even when global baseline correction was used earlier. |
+| **Area calculation** — `integrate_region` | Check that the window includes the intended signal and that any missing/overlapping part is handled explicitly. | Interpolate intensity at interval endpoints and use trapezoidal integration. Return `raw = integral(y dx)`, `background = integral(b dx)`, and `net = raw - background`, in intensity·ppm. |
 | **Normalization** — `measure` | Choose the reference integral and its proton count; supply the proton count for each assigned signal. | Calculate `factor = reference_H/reference_net_area`, then `normalized_H = net_area*factor`. Divide by the signal's supplied proton count to obtain its molecule ratio to the reference. |
 | **Window sensitivity** — `measure` | Choose a sensible boundary variation and judge whether it changes the conclusion. | Expand and contract both the signal and reference windows by the configured amount. Baseline anchors and exclusions stay fixed. Report each recalculated result and any invalid variation. This tests window choice, not replicate variability. |
-| **Line-shape fitting** — `_fit` | Choose components, Lorentzian/Voigt shapes, starting positions, bounds and any fixed J values. | Optimize component parameters and a local linear background against the real data. Return component curves, residuals, full model areas, included-window areas and fit warnings. |
+| **Line-shape fitting** — `fit_lineshape` | Choose components, Lorentzian/Voigt shapes, starting positions, bounds and any fixed J values. | Optimize component parameters and a local linear background against the real data. Return component curves, residuals, full model areas, included-window areas and fit warnings. |
 | **Peak/spacing checks** — `_peak_measurements`, `measure` | Supply search/noise regions and decide which picked lines belong together. | Detrend the declared noise regions, estimate noise using median absolute deviation, and detect peaks with the configured prominence/separation rules. Convert specified adjacent ppm spacings to Hz using the observation frequency. |
 
 For a concrete baseline example, suppose a selected window has raw area 12 and
@@ -153,7 +147,7 @@ is automatic; choosing appropriate baseline regions, reference identity and
 proton counts is my responsibility, using the experimental evidence.
 
 The two fit types solve different problems. `fit_complex_anchor()` uses both
-channels to estimate phase and/or a reference center. Measurement `_fit()` uses
+channels to estimate phase and/or a reference center. Measurement `fit_lineshape()` uses
 the phased real spectrum to estimate components and their areas. I choose which
 question a fit is intended to answer and assess its model accordingly.
 
@@ -210,7 +204,7 @@ its chosen proton count even when its own area changes. Use wider/narrower-windo
 sensitivity results to investigate changes near integration edges. Preserve a
 low-broadening version when it provides useful resolution evidence.
 
-The runnable [GBL comparison](#apodization-comparison-before-selecting-a-recipe)
+The lab [GBL comparison](#apodization-comparison-before-selecting-a-recipe)
 below illustrates the complete loop. For a new mixture, replace the reference
 recipe, noise region and measurement selections with ones reviewed for that sample.
 
@@ -364,9 +358,10 @@ stored in radians.
 
 ### Apodization comparison before selecting a recipe
 
-Run this Python example from the project root with the project environment. It
-uses the existing GBL reference and creates a fresh `apodization_*` directory
-beside its recipe. For example, save the block as a temporary `.py` file and run
+To repeat this lab example, you need `Analysis/CL-000/Toolkit/gammalactone.json`
+and the JDF specified by its `source` field. Run it from the lab project root
+with the toolkit environment. It creates a fresh `apodization_*` directory
+beside the recipe. For example, save the block as a temporary `.py` file and run
 `.\.venv\Scripts\python.exe path_to_example.py`. It retains all four processing
 runs and measurement/background/fit plots. If a trial fails a quality check,
 inspect its `failed.json` and fit region before continuing; do not relax the
@@ -484,14 +479,12 @@ mixture's setting after comparing its relevant peaks and integration backgrounds
 The code supplies the comparison; I document the final choice and evidence in
 that experiment's report. Existing experiment recipes are unchanged.
 
-The local [comparison table](../../Analysis/CL-000/Toolkit/apodization_emgywej5/comparison.json)
-and [full spectrum plus OCH₂ detail](../../Analysis/CL-000/Toolkit/apodization_emgywej5/comparison.png)
-retain this example's numerical and visual evidence. These local analysis files,
-like the raw reference, are not part of the code-only Git repository.
+The comparison script saves `comparison.json` and `comparison.png` in the
+new trial directory. The lab archive holds the original table and figures.
 
 ### Run the previously validated GBL recipe
 
-For a real worked example, the local [GBL recipe](../../Analysis/CL-000/Toolkit/gammalactone.json)
+For a real worked example, the lab recipe `Analysis/CL-000/Toolkit/gammalactone.json`
 contains the processing settings, reference, three phase anchors and integration
 windows. Its `skip=20`, `lb_hz=0.3` and `nfft=262144` are acquisition-specific.
 From the project root:
@@ -537,7 +530,7 @@ the recipe supplies a triplet model and initial J; fitting adjusts the J and
 other numerical parameters. Deciding that a triplet is an appropriate model is
 part of selecting and reviewing that recipe.
 
-To see this division directly in Python, run the processing call first:
+With the same lab recipe and acquisition, you can also call the processor directly:
 
 ```python
 from pathlib import Path
@@ -849,20 +842,15 @@ determine which observations are useful for the chemical question.
 
 ## 7. Documentation checks
 
-After recommendation 1, the full shared-toolkit and SignalsAPI suite passed
-**206 tests and 15 subtests**, including 31 focused processing tests. The invalid
-quality-limit tests cover NaN, infinities, zero, negatives and booleans; synthetic
-spectra check two-anchor reporting and rejection of inconsistent third anchors.
+From the repository root, run these regression tests with the Python environment
+used to install the toolkit. They generate spectra to exercise the FFT,
+referencing, phase-anchor consistency, integration, and correlation extraction.
 
-Real before/after checks on the GBL reference and both CL-034 aliquots reproduced
-the ppm axes, complex spectra and every intermediate array **exactly**. Existing
-diagnostic fields were identical; the GBL integrals and measurement-fit components
-were also unchanged. The CL-034 first aliquot retains its two-anchor recipe;
-the second aliquot and GBL use three anchors.
+```shell
+python -m pytest -q Scripts/nmrtoolkit_tests/test_processing.py Scripts/nmrtoolkit_tests/test_measurements.py Scripts/nmrtoolkit_tests/test_correlations.py
+```
 
-The four apodization trials were executed through processing and measurement;
-the comparison figure, representative backgrounds and fit residuals were inspected.
-All seven Python blocks parse, and local file links resolve. The earlier runnable
-¹H examples, NUS-grid example and saved HSQC extraction example were also executed
-in the preceding documentation pass. Full-resolution 2D reconstruction was not
-repeated for this 1D validation change. Existing analysis outputs were preserved.
+The [signed HSQC guide](HSQC_PROCESSING.md#verification-with-generated-data)
+gives the command for phase-sensitive reconstruction and filter metadata.
+The GBL comparison above records experimental checks made with the lab
+reference, including measurement backgrounds, fit residuals and phase anchors.

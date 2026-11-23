@@ -40,6 +40,15 @@ def _fingerprint(spectrum):
     return digest.hexdigest()
 
 
+def demo_spectrum():
+    """Synthetic 500 MHz proton spectrum with a singlet and a 7 Hz doublet."""
+    ppm = np.linspace(1.0, 2.25, 5001)
+    signal = np.zeros_like(ppm)
+    for center, height in [(1.25, 1.0), (1.993, 0.6), (2.007, 0.6)]:
+        signal += height / (1 + ((ppm - center) / 0.002)**2)
+    return Spectrum1D(ppm, signal, 500, metadata={"name": "Synthetic ¹H demo (singlet and doublet)"})
+
+
 class Viewer:
     """Testable display controller; one 2D spectrum or one/more 1D spectra.
 

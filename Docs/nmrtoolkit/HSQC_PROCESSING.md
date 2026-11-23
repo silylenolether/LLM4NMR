@@ -55,8 +55,9 @@ positive-only automatic phase objective on edited spectra. CHCl3's large
 one-bond coupling and solvent isotopologues require special attention to
 editing response.
 
-For example, this Python settings fragment uses already established phase
-values (`h_p0`, `h_p1`, `c_p0`, `c_p1`) and reference shifts (`dh`, `dc`):
+To process your acquisition, set `raw_path` to its JDF file. This Python
+fragment also needs your calibrated phase values in degrees
+(`h_p0`, `h_p1`, `c_p0`, `c_p1`) and reference shifts in ppm (`dh`, `dc`):
 
 ```python
 from nmrtoolkit.heteronuclear import process_hsqc

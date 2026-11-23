@@ -183,7 +183,8 @@ def build_parser():
     p.add_argument("--map", dest="map_name")
     p.add_argument("--contour-fraction", type=float, help="Lowest 2D contour as a fraction of the full map maximum")
     p = sub.add_parser("view", help="Open the interactive Qt spectrum viewer")
-    p.add_argument("spectra", nargs="+", type=Path)
+    p.add_argument("spectra", nargs="*", type=Path,
+                   help="Processed spectrum NPZ paths. Omit to view a synthetic proton spectrum.")
     p.add_argument("--annotations", type=Path)
     p.add_argument("--state", type=Path, help="Saved viewer session to restore")
     return parser
@@ -229,9 +230,9 @@ def main(argv=None):
             _savefig(fig, args.out)
             print(args.out.resolve())
         elif args.command == "view":
-            from .viewer import launch
-            launch(args.spectra, annotations=read_json(args.annotations) if args.annotations else None,
-                   state_path=args.state)
+            from .viewer import demo_spectrum, launch
+            annotations = read_json(args.annotations) if args.annotations else None
+            launch(args.spectra or demo_spectrum(), annotations=annotations, state_path=args.state)
         return 0
     except (ValueError, KeyError, OSError, TypeError, RuntimeError) as exc:
         print(f"nmr: {exc}", file=sys.stderr)

@@ -23,22 +23,19 @@ See [Environment and verification](#environment-and-verification) for setup.
 
 ## Start here
 
-Run commands from `C:\CodexLocalProjects\LLM4NMR` in PowerShell. The project
-environment is already installed; activation is unnecessary.
-
-For the shortest start, run `.\Scripts\open_nmr_viewer.ps1`. It opens the
-validated reference at the useful 1.9–4.6 ppm region, with labels. Pass
-`-Spectrum PATH_TO_SPECTRUM.npz` to open another processed spectrum.
+From the repository root in PowerShell, complete the
+[environment setup](#environment-and-verification) once. To see the commands
+and open the viewer on a fresh clone, run:
 
 ```powershell
 .\.venv\Scripts\python.exe -m nmrtoolkit --help
-.\.venv\Scripts\python.exe -m nmrtoolkit inspect RawSpectra\CL-000-092426-gammalactone_PROTON-2-1.jdf
-
-# Open the validated reference with its labels.
-$spectrum = 'Analysis\CL-000\Toolkit\runs\CL-000-092426-gammalactone_PROTON-2-1\validated\spectrum.npz'
-$labels = 'Analysis\CL-000\Toolkit\runs\CL-000-092426-gammalactone_PROTON-2-1\validated\annotations.json'
-.\.venv\Scripts\python.exe -m nmrtoolkit view $spectrum --annotations $labels
+.\Scripts\open_nmr_viewer.ps1
 ```
+
+The viewer requires a graphical desktop. The launcher opens a synthetic ¹H
+demo on a fresh clone and uses the saved GBL reference when present in the lab
+workspace. To open your own processed spectrum, pass `-Spectrum 'path\to\spectrum.npz'`
+to the launcher. For a headless example, run the [qNMR calculation](#absolute-qnmr-calibration).
 
 Supply several spectrum paths to `view` for 1D overlays. Use a COSY spectrum path
 or an HSQC/HMBC spectrum path alone for the 2D viewer. `--state saved_view.json` restores saved labels and display
@@ -46,16 +43,32 @@ settings after verifying that the numerical spectra match.
 
 ## Processing and measurement
 
-Six example recipes live in the reaction `Toolkit` directories:
-gamma-butyrolactone, IntendedCrude2, AqInMeOD2, OrgExtract2InMeOD, and the two
-companion COSY acquisitions. Recipe source paths are relative to the recipe file,
-so they are independent of the command's working directory.
+For your own ¹H JDF, create a JSON recipe with `source`, `mode`, and `processing`.
+The source path is relative to the recipe file. For example, save this as
+`recipe.json` beside your acquisition, replace `sample.jdf` with its filename,
+and choose settings for that acquisition. The example uses zero manual phase
+and an FFT size that must be at least as large as the retained FID.
+
+```json
+{
+  "source": "sample.jdf",
+  "mode": "1d",
+  "processing": {
+    "skip": 0,
+    "lb_hz": 0.3,
+    "nfft": 65536,
+    "phase": {"method": "manual", "p0_deg": 0, "p1_deg": 0}
+  }
+}
+```
+
+From the directory containing the recipe, use your environment's Python. With
+the recipe in the repository root, the PowerShell commands are:
 
 ```powershell
-# Creates a fresh timestamped run; prints its directory.
-$run = .\.venv\Scripts\python.exe -m nmrtoolkit process --recipe Analysis\CL-000\Toolkit\gammalactone.json
-.\.venv\Scripts\python.exe -m nmrtoolkit measure "$run\spectrum.npz" --recipe Analysis\CL-000\Toolkit\gammalactone.json
-.\.venv\Scripts\python.exe -m nmrtoolkit plot "$run\spectrum.npz" --region 1.9 4.6 --annotations "$run\annotations.json" --out gamma_region.pdf
+.\.venv\Scripts\python.exe -m nmrtoolkit inspect sample.jdf
+$run = .\.venv\Scripts\python.exe -m nmrtoolkit process --recipe recipe.json
+.\.venv\Scripts\python.exe -m nmrtoolkit plot "$run\spectrum.npz" --out "$run\proton.pdf"
 ```
 
 Recipes are checked strictly: an unknown or misspelled key at any level raises an
@@ -109,12 +122,19 @@ couplings in the order of the letters. For a triplet of doublets split by
 7.8 Hz and 1.7 Hz, use `multiplicity="td"` and `j_hz=[7.8, 1.7]`.
 
 Use `compare_lineshapes` to see how choosing a Lorentzian or Voigt profile
-affects a fitted area. For example, given a processed `spectrum` with an
-isolated triplet near 2.00 ppm:
+affects a fitted area. This example generates an isolated triplet at 2.00 ppm
+with a 7.0 Hz splitting at 500 MHz:
 
 ```python
+import numpy as np
+from nmrtoolkit import Spectrum1D
 from nmrtoolkit.measurements import compare_lineshapes
 
+ppm = np.linspace(1.95, 2.05, 2001)
+width = 0.001  # Lorentzian half-width in ppm
+signal = sum(weight / (width + 1j * (ppm - center))
+             for center, weight in [(1.986, 0.25), (2.000, 0.5), (2.014, 0.25)])
+spectrum = Spectrum1D(ppm, signal, obs_mhz=500)
 comparison = compare_lineshapes(spectrum, {
     "region": [1.96, 2.04],
     "components": [{"label": "triplet", "center_ppm": 2.00,
@@ -200,19 +220,27 @@ clipping. Use the same reference for detail panels so they share one scale:
 
 ```python
 import json
+from pathlib import Path
+from tempfile import mkdtemp
+import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from nmrtoolkit import Spectrum1D
 from nmrtoolkit.plotting import report_spectrum
-from nmrtoolkit.storage import load_spectrum
 
-s = load_spectrum("processed/final/spectrum.npz")
-labels = [{"ppm": 3.767, "text": "TMB OMe"}, {"ppm": 0.911, "text": "U1"}]
+ppm = np.linspace(-0.2, 8.2, 16385)
+signal = np.exp(-((ppm - 3.767) / 0.01)**2) + 0.25 * np.exp(-((ppm - 0.911) / 0.01)**2)
+s = Spectrum1D(ppm, signal, obs_mhz=500)
+labels = [{"ppm": 3.767, "text": "reference"}, {"ppm": 0.911, "text": "peak A"}]
 fig, axes = plt.subplots(2, 1, figsize=(14, 9), layout="constrained")
-_, full = report_spectrum(s, [3.75, 3.78], "TMB OMe", region=[-0.2, 8.2], labels=labels, ax=axes[0])
-_, detail = report_spectrum(s, [3.75, 3.78], "TMB OMe", region=[3.3, 5.2], ymax=15, ax=axes[1])
-fig.savefig("figures/overview.png", dpi=200)
-open("figures/normalization.json", "x").write(json.dumps([full, detail], indent=2))
+_, full = report_spectrum(s, [3.75, 3.78], "reference", region=[-0.2, 8.2], labels=labels, ax=axes[0])
+_, detail = report_spectrum(s, [3.75, 3.78], "reference", region=[3.3, 5.2], ymax=15, ax=axes[1])
+output = Path(mkdtemp(prefix="nmr-figure-", dir="."))
+fig.savefig(output / "overview.png", dpi=200)
+(output / "normalization.json").write_text(json.dumps([full, detail], indent=2), encoding="utf-8")
+plt.close(fig)
+print(output.resolve())
 ```
 
 Lower-level helpers for reaction scripts: `reading.parse_jdf` (raw bytes and
@@ -222,8 +250,11 @@ nmrglue header), `cosy.find_reference_peak`, `measurements.integrate_region`,
 
 ## Importing other processed data
 
-Construct a spectrum explicitly, then save it in the toolkit format. No old
-script, automatic guessing of axis units, or pickle object is required:
+Given exported arrays, construct a spectrum and save it in the toolkit format.
+Supply 1D `ppm`, `real`, and `imag` arrays of equal length. For HSQC, supply
+`proton_ppm`, `carbon_ppm`, and a real `intensity` matrix with one row per
+carbon shift and one column per proton shift. Replace the example observation
+frequencies below with the values from the acquisition:
 
 ```python
 import numpy as np
@@ -238,7 +269,8 @@ save_spectrum("new_1d.npz", one)
 # HSQC rows are F1/carbon, columns F2/proton. Signed data stays signed.
 two = Spectrum2D(proton_ppm, carbon_ppm, {"processed": intensity},
                  500.13, 125.77, "1H", "13C",
-                 metadata={"source": "vendor processed HSQC", "processing": "record actual settings here"})
+                 metadata={"source": "vendor processed HSQC", "processing": "record actual settings here",
+                           "map_kinds": {"processed": "signed absorption"}})
 save_spectrum("new_hsqc.npz", two)
 ```
 
@@ -248,9 +280,9 @@ plotting reverses the displayed axes. NPZ uses `allow_pickle=False`.
 
 ## Environment and verification
 
-Python 3.12; dependency versions are pinned in the project metadata and the full
-`requirements-lock.txt`. QtAgg uses PySide6-Essentials because the bundled Python's
-Tcl/Tk initialization was unusable. Processing and headless plots do not import Qt.
+The Windows setup uses 64-bit Python 3.12 and the versions in `requirements-lock.txt`.
+The first installation downloads packages and build dependencies. The viewer uses
+Qt through PySide6-Essentials. Processing and figure export can run headless.
 
 ```powershell
 # To rebuild, supply a Python 3.12 executable; no global packages are changed.
