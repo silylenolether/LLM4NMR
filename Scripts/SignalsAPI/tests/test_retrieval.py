@@ -52,6 +52,7 @@ class FakeNotebook:
         self.originals = copy.deepcopy(ORIGINALS)
         self.comments = {"data": [], "included": [], "total": 0, "truncated": False}
         self.experiment = {"eid": EID, "name": "CL-26-034", "owner": {"id": "674", "name": "Chemist"},
+                           "modified_at": "2026-10-20T12:00:00Z",
                            "source_url": self.origin + "/elements/entity/" + EID}
         items = [{"eid": eid, "name": name, "type": eid.split(":")[0], "role": role,
                   "order": i, "page": "Main", "status": "metadata_only", "files": {}}
@@ -354,6 +355,7 @@ class RetrievalTests(unittest.TestCase):
 
     def test_reuse_avoids_content_calls_and_refresh_creates_another_snapshot(self):
         client = FakeNotebook()
+        client.experiment.update(digest="unchanged-digest", edited_at="2026-10-20T11:00:00Z")
         first = retrieve_experiment(EID, self.folder, client=client)
         original_manifest = (first.folder / "manifest.json").read_bytes()
         client.calls.clear()
@@ -373,6 +375,83 @@ class RetrievalTests(unittest.TestCase):
         self.assertFalse(retried.reused)
         self.assertNotEqual(retried.folder, unfinished.folder)
         self.assertIn(("inspect", EID), client.calls)
+
+    def test_changed_revision_retrieves_updated_content_and_preserves_old_snapshot(self):
+        for field, before, after in (("modified_at", "2026-10-20T12:00:00Z", "2026-10-21T12:00:00Z"),
+                                     ("digest", "digest-before", "digest-after"),
+                                     ("edited_at", "2026-10-20T11:00:00Z", "2026-10-20T11:30:00Z")):
+            with self.subTest(field=field):
+                client = FakeNotebook()
+                client.experiment[field] = before
+                folder = self.folder / field
+                first = retrieve_experiment(EID, folder, client=client)
+                client.experiment[field] = after
+                client.originals[TEXT] = (b"<p>Updated experimental notes</p>", "text/html")
+                client.calls.clear()
+                updated = retrieve_experiment(EID, folder, client=client)
+                self.assertFalse(updated.reused)
+                self.assertNotEqual(updated.folder, first.folder)
+                self.assertEqual(updated.manifest["experiment"][field], after)
+                self.assertIn("Updated experimental notes", updated.notes_path.read_text(encoding="utf-8"))
+                self.assertEqual(first.files_for(TEXT)["original"].read_text(encoding="utf-8"), HTML)
+                self.assertIn(("inspect", EID), client.calls)
+
+    def test_partial_snapshot_is_retried_without_explicit_refresh(self):
+        client = FakeNotebook(fail_text=True)
+        first = retrieve_experiment(EID, self.folder, client=client)
+        self.assertEqual(first.manifest["status"], "partial")
+        client.fail_text = False
+        client.calls.clear()
+        retried = retrieve_experiment(EID, self.folder, client=client)
+        self.assertFalse(retried.reused)
+        self.assertNotEqual(retried.folder, first.folder)
+        self.assertEqual(retried.manifest["status"], "complete")
+        self.assertEqual(retried.files_for(TEXT)["original"].read_text(encoding="utf-8"), HTML)
+        self.assertIn(("content", TEXT, "html"), client.calls)
+
+    def test_missing_or_empty_modification_time_never_reuses_snapshot(self):
+        for index, value in enumerate((None, "", "   ")):
+            with self.subTest(value=value):
+                client = FakeNotebook()
+                client.experiment["modified_at"] = value
+                folder = self.folder / str(index)
+                first = retrieve_experiment(EID, folder, client=client)
+                client.calls.clear()
+                second = retrieve_experiment(EID, folder, client=client)
+                self.assertFalse(second.reused)
+                self.assertNotEqual(second.folder, first.folder)
+                self.assertIn(("inspect", EID), client.calls)
+
+    def test_revision_present_on_only_one_side_prevents_reuse(self):
+        for field in ("modified_at", "digest", "edited_at"):
+            for missing_side in ("saved", "live"):
+                with self.subTest(field=field, missing_side=missing_side):
+                    client = FakeNotebook()
+                    client.experiment[field] = "2026-10-20T12:00:00Z" if field != "digest" else "digest"
+                    value = client.experiment[field]
+                    if missing_side == "saved":
+                        del client.experiment[field]
+                    folder = self.folder / (field + missing_side)
+                    first = retrieve_experiment(EID, folder, client=client)
+                    if missing_side == "saved":
+                        client.experiment[field] = value
+                    else:
+                        del client.experiment[field]
+                    second = retrieve_experiment(EID, folder, client=client)
+                    self.assertFalse(second.reused)
+                    self.assertNotEqual(second.folder, first.folder)
+
+    def test_malformed_cache_entries_do_not_block_live_retrieval(self):
+        for index, malformed in enumerate(("{", "[]", '{"schema_version":1,"status":"complete","experiment":null}')):
+            with self.subTest(malformed=malformed):
+                client = FakeNotebook()
+                folder = self.folder / str(index)
+                first = retrieve_experiment(EID, folder, client=client)
+                (first.folder / "manifest.json").write_text(malformed, encoding="utf-8")
+                second = retrieve_experiment(EID, folder, client=client)
+                self.assertFalse(second.reused)
+                self.assertNotEqual(second.folder, first.folder)
+                self.assertEqual(second.manifest["status"], "complete")
 
     def test_relocated_snapshot_loads_without_credentials_and_resolves_all_paths(self):
         original = retrieve_experiment(EID, self.folder / "first", mode=FULL, client=FakeNotebook())

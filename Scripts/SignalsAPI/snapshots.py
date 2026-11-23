@@ -92,6 +92,14 @@ def _extension(content_type, fallback=".bin"):
             "text/html": ".html", "application/json": ".json"}.get(kind) or mimetypes.guess_extension(kind) or fallback
 
 
+def _same_revision(saved, current):
+    """Reuse requires a known modification time and matching optional revisions."""
+    modified = current.get("modified_at")
+    return (isinstance(saved, dict) and isinstance(modified, str) and bool(modified.strip())
+            and saved.get("modified_at") == modified
+            and all(saved.get(key) == current.get(key) for key in ("digest", "edited_at")))
+
+
 def retrieve_experiment(name_or_eid, output_root, *, mode=NOTES, owner=None,
                         refresh=False, client=None, max_items=200, include_history=False):
     """Retrieve or reuse an explicit snapshot. refresh=True always creates a new folder.
@@ -111,13 +119,16 @@ def retrieve_experiment(name_or_eid, output_root, *, mode=NOTES, owner=None,
     options = {"max_items": max_items, "include_history": include_history, "include_comments": mode != INSPECT}
     if not refresh and output_root.exists():
         for candidate in sorted(output_root.glob("*/manifest.json"), reverse=True):
-            saved = json.loads(candidate.read_text(encoding="utf-8"))
-            if (saved.get("schema_version") == 1 and saved.get("status") in {"complete", "partial"}
-                    and saved.get("experiment", {}).get("eid") == experiment["eid"]
+            try:
+                saved = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue  # An unreadable cache entry must not prevent a live retrieval.
+            if (isinstance(saved, dict) and saved.get("schema_version") == 1
+                    and saved.get("status") == "complete"
+                    and _same_revision(saved.get("experiment"), experiment)
+                    and saved["experiment"].get("eid") == experiment["eid"]
                     and saved.get("mode") == mode and saved.get("options") == options):
-                result = load_snapshot(candidate.parent)
-                result.reused = True
-                return result
+                return Snapshot(candidate.parent, saved, reused=True)
     inventory = client._inspect_resolved_experiment(experiment, max_items=max_items)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     folder = output_root / f"{safe_name(experiment['name'])}_{experiment['eid'].split(':')[-1][:8]}_{timestamp}"

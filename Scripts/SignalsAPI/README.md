@@ -87,10 +87,14 @@ Omit `format` for original attachments. Pass a child EID to `get_content`, not a
 
 ## Refresh and completeness
 
-`refresh=False` may reuse the latest matching EID/mode/options snapshot, including a stale or partial one.
-It still resolves the experiment online; use `load_snapshot` for entirely offline access.
-Use `refresh=True` when the user requests a current record or a retry; it creates a new timestamped folder.
-Earlier snapshots remain available. Reuse does not compare every source revision or retry missing files.
+`refresh=False` resolves the experiment online and reuses a matching EID/mode/options
+snapshot only when its status is `complete` and its nonempty `modified_at` matches
+the live record. Any supplied `digest` and `edited_at` must also match on both sides.
+Changed or unavailable revisions and partial snapshots trigger a fresh retrieval;
+unreadable cache manifests are skipped. Revision checks use the experiment record,
+not separate requests for every child section.
+`refresh=True` always creates a new timestamped folder. Earlier snapshots remain
+available; use `load_snapshot` to reopen an exact snapshot entirely offline.
 
 Inspect `manifest.status`, `inventory_complete`, `failures`, `omitted` and `render_warnings`.
 A `complete` NOTES snapshot can intentionally omit attachment binaries: completeness is scoped to the selected mode.

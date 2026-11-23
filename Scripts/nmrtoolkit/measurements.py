@@ -5,6 +5,7 @@ Areas are intensity * ppm. A fitted component's ``area`` is its full model area;
 Noise-derived peak prominence ratios and window sensitivity are not confidence
 intervals. Multiplet fits assume first-order line positions and intensities.
 """
+from copy import deepcopy
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.signal import find_peaks
@@ -13,6 +14,7 @@ from scipy.special import voigt_profile
 from ._common import known_keys, ppm_range
 from .models import Spectrum1D
 from ._multiplets import COUPLINGS, line_pattern
+from .processing import ANCHOR_KEYS, fit_complex_anchor
 
 MEASUREMENT_KEYS = {"peaks", "integrals", "normalization", "couplings", "fits", "boundary_shift_ppm"}
 PEAK_KEYS = {"regions", "noise_regions", "snr", "prominence", "min_distance_hz"}
@@ -21,7 +23,7 @@ FIT_KEYS = {"label", "region", "exclude_regions", "components", "max_nfev"}
 COMPONENT_KEYS = {"label", "shape", "multiplicity", "center_ppm", "center_bounds_ppm", "fwhm_hz",
                   "fwhm_bounds_hz", "gaussian_fwhm_hz", "gaussian_fwhm_bounds_hz", "j_hz",
                   "j_bounds_hz", "fixed_j", "area"}
-FIT_MULTIPLICITIES = ("s", "d", "t", "q", "quintet", "dd")
+FIT_MULTIPLICITIES = ("s", "d", "t", "q", "quintet", "dd", "td", "dt", "tt")
 
 
 def _mask(x, region, exclusions=()):
@@ -279,6 +281,80 @@ def fit_lineshape(spectrum, config):
             "assumptions": "first-order fixed line weights; positive absorptive components; linear baseline; J optimized unless fixed_j",
             "curves": {"ppm": xx, "observed": yy, "baseline": baseline, "fitted": fitted,
                        "residual": yy - fitted, "components": curves, "included_mask": included}}
+
+
+def _local_phase(spectrum, config, phase_rad, phase_anchor):
+    """Correct a copy once, retaining the source and quality of the local phase."""
+    if not isinstance(spectrum, Spectrum1D):
+        raise TypeError("Local fitting requires Spectrum1D")
+    known_keys(config, FIT_KEYS, "fit", required={"region", "components"})
+    region = ppm_range(config["region"], spectrum.ppm)
+    if phase_rad is not None and phase_anchor is not None:
+        raise ValueError("Supply phase_rad or phase_anchor, not both")
+    if phase_anchor is not None:
+        known_keys(phase_anchor, ANCHOR_KEYS, "phase anchor", required={"center", "width"})
+        if not region[0] <= phase_anchor["center"] <= region[1]:
+            raise ValueError("Local phase anchor center must lie within the fit region")
+        anchor, curves = fit_complex_anchor(spectrum.ppm, spectrum.signal,
+                                            spectrum.obs_mhz, phase_anchor)
+        phase_rad = anchor["phase_rad"]
+        record = {"method": "complex Lorentzian anchor", "anchor": anchor, "curves": curves}
+    else:
+        record = {"method": "supplied phase" if phase_rad is not None else "no additional correction"}
+        if isinstance(phase_rad, (bool, np.bool_)):
+            raise ValueError("phase_rad must be finite radians")
+        try:
+            phase_rad = 0.0 if phase_rad is None else float(phase_rad)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("phase_rad must be finite radians") from exc
+        if not np.isfinite(phase_rad):
+            raise ValueError("phase_rad must be finite radians")
+    record.update(phase_rad=phase_rad, convention="signal * exp(-1j * phase_rad)")
+    corrected = Spectrum1D(spectrum.ppm, spectrum.signal * np.exp(-1j * phase_rad),
+                           spectrum.obs_mhz, spectrum.nucleus)
+    return corrected, record
+
+
+def fit_local_lineshape(spectrum, config, *, phase_rad=None, phase_anchor=None):
+    """Apply one constant local phase correction, then fit the real profile.
+
+    Components use the same settings as fit_lineshape, including shape='voigt'.
+    Supply calibrated radians or a checked complex-Lorentzian anchor within the
+    fit region. With neither, the spectrum's existing phase is used. The anchor
+    estimates phase only; component areas come from the subsequent real fit.
+    This does not jointly optimize a complex Voigt model or a phase slope.
+    """
+    corrected, phase = _local_phase(spectrum, config, phase_rad, phase_anchor)
+    result = fit_lineshape(corrected, config)
+    result["local_phase"] = phase
+    return result
+
+
+def compare_lineshapes(spectrum, config, *, phase_rad=None, phase_anchor=None):
+    """Compare real Lorentzian/Voigt fits on identical locally phased data.
+
+    Phase is determined once. All components take each tested shape in turn;
+    windows, exclusions, J settings and other bounds stay fixed. Both full fit
+    records retain residuals, curves and warnings. Area changes are (V/L-1)*100,
+    separately for extrapolated model areas and included-window areas. No shape
+    is selected automatically. Inspect phase quality and both fits before qNMR.
+    """
+    corrected, phase = _local_phase(spectrum, config, phase_rad, phase_anchor)
+    fits = {}
+    for shape in ("lorentzian", "voigt"):
+        trial = deepcopy(config)
+        for component in trial["components"]:
+            component["shape"] = shape
+        fits[shape] = fit_lineshape(corrected, trial)
+    comparisons = []
+    for lorentz, voigt in zip(fits["lorentzian"]["components"], fits["voigt"]["components"]):
+        row = {"label": lorentz["label"]}
+        for key in ("area", "included_area"):
+            left, right = lorentz[key], voigt[key]
+            row.update({"lorentzian_" + key: left, "voigt_" + key: right,
+                        key + "_change_percent": 100 * (right / left - 1) if left > 0 else None})
+        comparisons.append(row)
+    return {"local_phase": phase, "fits": fits, "comparison": comparisons}
 
 
 def measure(spectrum, recipe):

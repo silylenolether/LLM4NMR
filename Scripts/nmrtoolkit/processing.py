@@ -9,7 +9,7 @@ from ._multiplets import COUPLINGS, line_pattern
 from .reading import read_jdf
 from .storage import versions
 
-ANCHOR_KINDS = ("s", "d", "t", "q", "q5", "dd")
+ANCHOR_KINDS = ("s", "d", "t", "q", "q5", "dd", "td", "dt", "tt")
 ANCHOR_KEYS = {"center", "width", "kind", "j_hz", "center_bounds", "j_bounds_hz", "gamma_ppm", "max_rms"}
 
 
@@ -42,6 +42,7 @@ def fit_complex_anchor(ppm, signal, obs_mhz, config):
 
     Estimates phase and reference position. ``kind`` is one of ANCHOR_KINDS;
     q5 (1:2:3:2:1) suits residual MeOD/DMSO.
+    For td/dt/tt, the two ``j_hz`` values follow the order of the letters.
     """
     tolerance = positive(config.get("max_rms", .08), "max_rms")
     center, width = float(config["center"]), float(config["width"])
