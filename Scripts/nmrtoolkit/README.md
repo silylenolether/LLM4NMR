@@ -74,6 +74,62 @@ normalized proton counts are separate measurement columns. Measurement outputs
 include raw, baseline, and net areas, integration-background figures, sensitivity
 results, fit components/residuals, and peak tables.
 
+## Absolute qNMR calibration
+
+Use `calibrate_qnmr` with analyte and standard areas measured on the same
+scale. Enter the mass of standard delivered to the sample in **grams**.
+In this example, the analyte has three times the TMB aromatic area per proton.
+
+```python
+from nmrtoolkit.quantification import calibrate_qnmr
+
+result = calibrate_qnmr(
+    area=60, protons=2, molecular_weight_g_mol=200,
+    standard_mass_g=0.001, standard_mw_g_mol=168.19, purity=1.0,
+    standard_signals={"TMB Ar": {"area": 30, "protons": 3},
+                      "TMB OMe": {"area": 90, "protons": 9}},
+    reference="TMB Ar", standard_name="TMB",
+    dose_source="Example dose of 0.001 g TMB delivered in solution",
+    sample_basis="Entire aliquot in tube A",
+)
+print(result["mg"], result["umol"])  # Approximately 3.57 mg (17.84 µmol).
+```
+
+The selected resonance supplies the reported amount. `per_standard` gives the
+amount from each standard resonance so you can check their agreement. For a
+signal with an unknown proton count, use `quantity_basis="proton_equivalents"`
+and `protons=1`, and omit the molecular weight.
+
+## Local phase and line-shape comparison
+
+Profile fits and complex phase anchors accept `td`, `dt`, and `tt`. Enter the
+couplings in the order of the letters. For a triplet of doublets split by
+7.8 Hz and 1.7 Hz, use `multiplicity="td"` and `j_hz=[7.8, 1.7]`.
+
+Use `compare_lineshapes` to see how choosing a Lorentzian or Voigt profile
+affects a fitted area. For example, given a processed `spectrum` with an
+isolated triplet near 2.00 ppm:
+
+```python
+from nmrtoolkit.measurements import compare_lineshapes
+
+comparison = compare_lineshapes(spectrum, {
+    "region": [1.96, 2.04],
+    "components": [{"label": "triplet", "center_ppm": 2.00,
+                    "center_bounds_ppm": [1.996, 2.004],
+                    "multiplicity": "t", "j_hz": [7.0],
+                    "fwhm_hz": 1.0, "gaussian_fwhm_hz": 0.4}],
+}, phase_anchor={"center": 2.00, "width": 0.035,
+                 "kind": "t", "j_hz": [7.0]})
+print(comparison["comparison"])
+```
+
+Both fits use the same phase correction, fit window, and exclusions. The
+comparison gives the percent change from Lorentzian to Voigt for the full
+model area and the area inside the included window. Inspect the residuals and
+warnings in `fits` and the anchor diagnostics in `local_phase` before using
+the area. Use `fit_local_lineshape` to fit a single model.
+
 ## Viewer controls
 
 - Use the normal toolbar to zoom, pan, return Home, move Back/Forward, or export.
@@ -110,7 +166,7 @@ or hypotheses and do not automatically establish identity.
   an initial estimate. Configured complex multiplet fits refine phase; bad fits
   and disagreeing phase anchors fail with a review message. Anchor coordinates
   use the final referenced ppm axis; the reference fit's center uses the raw axis.
-- Reference `kind` supports `s`, `d`, `t`, `q`, `q5`, and `dd`. `q5` is the residual
+- Reference `kind` supports `s`, `d`, `t`, `q`, `q5`, `dd`, `td`, `dt`, and `tt`. `q5` is the residual
   MeOD/DMSO **1:2:3:2:1** pattern. It is distinct from a proton quintet's binomial
   pattern. The MeOD regression deliberately excludes ordinary methanol.
 - Optional polynomial baseline correction fits only declared quiet regions.

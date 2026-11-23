@@ -10,7 +10,7 @@ to guide isolation and follow-up experiments.
 - Process JEOL ¹H data and supported COSY, HSQC, and HMBC acquisitions with saved
   settings and acquisition metadata.
 - Measure peak positions, integrals, multiplets, fitted overlaps, and 2D
-  correlations; support quantitative NMR analysis.
+  correlations. Calibrate qNMR amounts against a recorded internal-standard dose.
 - Inspect spectra in an interactive viewer and generate annotated figures,
   overlays, and measurement outputs.
 - Retrieve Signals Notebook records and attachments into traceable local snapshots.
