@@ -1,23 +1,22 @@
 """Audited JEOL NUS HSQC echo magnitudes and HMBC magnitude processing.
 
-HSQC retains both P/N echoes separately and their geometric-mean magnitudes.
-These maps do not implement an absorptive, multiplicity-edited reconstruction.
+Legacy HSQC retains both P/N echoes separately and their geometric-mean
+magnitudes; it does not implement an absorptive, multiplicity-edited
+reconstruction. A recipe ``phase`` block selects the signed path in hsqc.py.
 """
 from copy import deepcopy
 import numpy as np
 from scipy.fft import fft, fftshift, fftfreq
 
-from ._common import crop_mask, integer, known_keys, nus_thresholds, passband, spectrometer
+from ._common import crop_mask, end_taper, integer, known_keys, nus_thresholds, passband, spectrometer
 from .cosy import fista_reconstruct
+from .hsqc import process_phase_sensitive
 from .models import Spectrum2D
 from .reading import read_jdf
 from .storage import versions
 
-
-def _taper(size, fraction):
-    if fraction == 0:
-        return np.ones(size)
-    return np.minimum(1, (size - np.arange(size)) / (fraction * size))
+# Historical private name, still imported by local validation scripts.
+_taper = end_taper
 
 
 def _process(path, settings, kind):
@@ -53,6 +52,9 @@ def _process(path, settings, kind):
             raise ValueError("HSQC broadening/decay must be nonnegative and taper_fraction between zero and one")
 
     data = read_jdf(path)
+    if hsqc and data.summary["mode"] == "hsqc_uniform":
+        raise ValueError("Uniformly sampled HSQC is supported only by signed processing; "
+                         "add a calibrated phase block (see Docs/nmrtoolkit/HSQC_PROCESSING.md)")
     if data.summary["mode"] != kind + "_nus":
         raise ValueError(f"process_{kind} requires a validated raw {kind.upper()} NUS acquisition")
     p = data.parameters
@@ -67,8 +69,8 @@ def _process(path, settings, kind):
     x = x[selected]
     if hsqc:
         time = np.arange(retained) / swx
-        wx = np.exp(-np.pi * lb * time) * _taper(retained, taper)
-        wy = np.exp(-np.pi * decay * np.arange(n) / n) * _taper(n, taper)
+        wx = np.exp(-np.pi * lb * time) * end_taper(retained, taper)
+        wy = np.exp(-np.pi * decay * np.arange(n) / n) * end_taper(n, taper)
         y = oy + fftshift(fftfreq(ny, 1 / swy)) / obsy + dy
         echo_fids = data.signal
         windows = dict(direct_lb_hz=lb, indirect_decay=decay, taper_fraction=taper,
@@ -143,7 +145,12 @@ def _process(path, settings, kind):
 
 
 def process_hsqc(path, settings):
-    """Process the audited four-plane JEOL P/N HSQC encoding as echo magnitudes."""
+    """Process edited P/N HSQC; a phase block selects signed absorption.
+
+    Recipes without a phase block retain the historical magnitude processing.
+    """
+    if "phase" in settings:
+        return process_phase_sensitive(path, settings)
     return _process(path, settings, "hsqc")
 
 

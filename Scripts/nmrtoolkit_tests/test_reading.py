@@ -131,6 +131,55 @@ def test_heteronuclear_decodes_tiled_quadrature_and_padding(monkeypatch, kind):
     json.dumps(data.summary, allow_nan=False)
 
 
+def test_uniform_hsqc_time_grid_and_nonfinite_endpoints(monkeypatch):
+    dic, _, times = heteronuclear_input(monkeypatch)
+    h, p = dic["header"], dic["parameters"]
+    h.update(data_axis_ranged=["ranged", "ranged"],
+             data_axis_start=[0., 0.], data_axis_stop=[0., 2.])  # milliseconds
+    p.pop("nus_mode")
+    p.update(sampling="Linear", y_points=3)
+    data = read_jdf("synthetic")
+    assert data.summary["mode"] == "hsqc_uniform"
+    assert data.indices.tolist() == [0, 1, 2] and data.original_grid == 3
+    for invalid in [np.nan, np.inf, 3.]:
+        h["data_axis_stop"][1] = invalid
+        with pytest.raises(ValueError, match="time-axis"):
+            read_jdf("synthetic")
+
+
+def test_signed_pulse_fingerprint_requires_nested_phase_and_gradient_evidence(monkeypatch):
+    dic, _, times = heteronuclear_input(monkeypatch)
+    context = b'''collect COMPLEX,OBS COMPLEX,IRR;
+        phase_2 = ({{0,180},{90,270}}).ystep(180 % 2);
+        phase_acq = ({90,2(270),90,2(270,90,90,270),90,2(270),90}).ystep(180 % 2);
+        grad_d, (FGZ.AMP.{{grad_d_amp},{-grad_d_amp}});
+        t1 ystep 1 / (2*y_sweep); t1 ystep 1 / (2*y_sweep);'''
+    dic["header"].update(context_start=times.nbytes, context_length=len(context), param_start=0, param_length=0)
+    monkeypatch.setattr(reading, "parse_jdf", lambda _: (times.tobytes()+context, dic))
+    assert read_jdf("synthetic").summary["phase_sensitive_encoding"]["verified"]
+    context = context.replace(b"90,270", b"90,180")
+    assert not read_jdf("synthetic").summary["phase_sensitive_encoding"]["verified"]
+
+
+@pytest.mark.parametrize("phase_line,verified", [
+    (b'-- phase_2 = ({{0,180},{90,270}}).ystep(180 % 2);', False),
+    (b'comment_1 = "-- visual separator"; phase_2 = ({{0,180},{90,270}}).ystep(180 % 2);', True),
+    (b'comment_1 = "phase_2 = ({{0,180},{90,270}}).ystep(180 % 2);";', False),
+])
+def test_signed_pulse_fingerprint_ignores_comments_and_strings(monkeypatch, phase_line, verified):
+    dic, _, times = heteronuclear_input(monkeypatch)
+    context = b'''collect COMPLEX,OBS COMPLEX,IRR;
+        PHASE_LINE
+        phase_acq = ({90,2(270),90,2(270,90,90,270),90,2(270),90}).ystep(180 % 2);
+        grad_d, (FGZ.AMP.{{grad_d_amp},{-grad_d_amp}});
+        t1 ystep 1 / (2*y_sweep); t1 ystep 1 / (2*y_sweep);'''.replace(b"PHASE_LINE", phase_line)
+    dic["header"].update(context_start=times.nbytes, context_length=len(context), param_start=0, param_length=0)
+    monkeypatch.setattr(reading, "parse_jdf", lambda _: (times.tobytes()+context, dic))
+    encoding = read_jdf("synthetic").summary["phase_sensitive_encoding"]
+    assert encoding["verified"] is verified
+    assert encoding["checks"]["nested_carbon_phase"] is verified
+
+
 @pytest.mark.parametrize("kind,group,key,value", [
     ("hsqc", "parameters", "experiment", "hsqc_se.jxp"),
     ("hsqc", "parameters", "pn_type", "n"),

@@ -81,6 +81,21 @@ def test_named_measurements_are_json_ready_and_do_not_change_sources():
         assert not actual.flags.writeable
 
 
+def test_edited_maps_default_to_signed_extrema_and_preserve_explicit_choices():
+    spectrum = example()
+    spectrum.metadata["map_kinds"] = {"sensitive": "signed absorption"}
+    found = region_maxima(spectrum, [1.9, 4.1], [19., 41.])
+    assert found["sensitive"]["intensity"] == -12.
+    assert found["echo0_sensitive"]["selection"] == "maximum"
+    assert region_maxima(spectrum, [1.9, 4.1], [19., 41.], absolute=False)["sensitive"]["intensity"] == 9.
+    for along, region in [("carbon", [1.9, 3.1]), ("proton", [19., 31.])]:
+        profile = strip_profile(spectrum, region, along=along)
+        assert profile["reduction"] == "absmax"
+        assert profile["values"] == [0., -12., 9., 0., 0.]
+        assert profile["selected_points"] == 2
+        assert strip_profile(spectrum, region, along=along, reduction="max")["values"][1] == 0.
+
+
 @pytest.mark.parametrize("region, message", [
     ([0., 3.], "within"), ([2., 6.], "within"), ([2., 2.], "positive width"),
     ([np.nan, 3.], "finite"), ([2., np.inf], "finite"), ([2.], "finite"),

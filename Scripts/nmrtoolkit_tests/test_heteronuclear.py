@@ -135,3 +135,11 @@ def test_processor_rejects_wrong_acquisition_and_missing_settings(monkeypatch):
         heteronuclear.process_hsqc("wrong.jdf", settings())
     with pytest.raises(ValueError, match="Missing"):
         heteronuclear.process_hsqc("wrong.jdf", {})
+
+
+def test_uniform_hsqc_without_phase_block_points_to_signed_processing(monkeypatch):
+    data = synthetic_acquisition("hsqc")
+    data.summary["mode"] = "hsqc_uniform"
+    monkeypatch.setattr(heteronuclear, "read_jdf", lambda path: data)
+    with pytest.raises(ValueError, match="phase block"):
+        heteronuclear.process_hsqc("uniform.jdf", settings())

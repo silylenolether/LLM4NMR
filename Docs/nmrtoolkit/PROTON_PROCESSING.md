@@ -19,11 +19,11 @@ Contents: [recommendations](#1-next-code-changes), [roles and detailed workflow]
 
 | Priority | Change | Evidence and intended benefit |
 |---|---|---|
-| 1 — implemented | Tighten phase-quality validation and reporting | [processing.py](processing.py) requires finite positive `max_rms` and `max_anchor_residual_deg` limits. Anchor diagnostics record the number of anchors, whether a consistency check is available, and the residual degrees of freedom. Two-anchor recipes remain supported with their existing calculations. |
-| 2 | Reduce 2D map memory | [models.py](models.py) converts float32 maps to float64; [storage.py](storage.py) loads every map even for a one-map static export. Nine 2048×8192 maps grow from **576 to 1,152 MiB**, before extra copies. Preserve supplied float32 precision and offer selected-map loading for static exports; retain complete saved data and viewer-state checks. |
-| 3 | Read and hash each JDF once | [cli.py](cli.py) pre-inspects, then the processor reads again; each route also rereads for the hash. Currently **four full-file reads**. First hash the bytes already loaded, then reuse the validated acquisition while preserving existing path-based calls. |
-| 4 | Make Signals cache writes recoverable | [client.py](../SignalsAPI/client.py) writes JSON in place; [snapshots.py](../SignalsAPI/snapshots.py) stops on a malformed cached manifest. Write a temporary file then replace it; preserve and skip broken candidates so older valid snapshots or fresh retrieval remain available. |
-| 5 | Consolidate viewer refreshes | In [viewer.py](viewer.py), callbacks and explicit calls both redraw labels. Synthetic checks found **2 redraws for Fit Y, 3 for Focus, 5 for Reset**. Finish each action with one refresh while retaining toolbar callbacks. |
+| 1 — implemented | Tighten phase-quality validation and reporting | [processing.py](../../Scripts/nmrtoolkit/processing.py) requires finite positive `max_rms` and `max_anchor_residual_deg` limits. Anchor diagnostics record the number of anchors, whether a consistency check is available, and the residual degrees of freedom. Two-anchor recipes remain supported with their existing calculations. |
+| 2 | Reduce 2D map memory | [models.py](../../Scripts/nmrtoolkit/models.py) converts float32 maps to float64; [storage.py](../../Scripts/nmrtoolkit/storage.py) loads every map even for a one-map static export. Nine 2048×8192 maps grow from **576 to 1,152 MiB**, before extra copies. Preserve supplied float32 precision and offer selected-map loading for static exports; retain complete saved data and viewer-state checks. |
+| 3 | Read and hash each JDF once | [cli.py](../../Scripts/nmrtoolkit/cli.py) pre-inspects, then the processor reads again; each route also rereads for the hash. Currently **four full-file reads**. First hash the bytes already loaded, then reuse the validated acquisition while preserving existing path-based calls. |
+| 4 | Make Signals cache writes recoverable | [snapshots.py](../../Scripts/SignalsAPI/snapshots.py) skips unreadable cached manifests during retrieval. [client.py](../../Scripts/SignalsAPI/client.py) writes JSON directly to its destination. Writing to a temporary file before replacement would protect an existing cache entry if the write is interrupted. |
+| 5 | Consolidate viewer refreshes | In [viewer.py](../../Scripts/nmrtoolkit/viewer.py), callbacks and explicit calls both redraw labels. Synthetic checks found **2 redraws for Fit Y, 3 for Focus, 5 for Reset**. Finish each action with one refresh while retaining toolbar callbacks. |
 
 Keep the different complex-phase fits, absorptive measurement fits, and 2D
 comparison maps: each serves a distinct scientific check. Changes to array
@@ -312,18 +312,18 @@ checks cover the reference fit as well as phase-anchor fits where applicable.
 
 | Part / main functions | Role in ¹H processing |
 |---|---|
-| [Entry point](__main__.py); [CLI](cli.py): `main`, `run_processing` | Reads the recipe, resolves its source path, chooses the processor and saves a new run. Existing destinations are refused. |
-| [Reader](reading.py): `_parse`, `_mode`, `read_jdf`; `JDFData` | Uses nmrglue to decode JEOL metadata/binary data, checks encoding, lengths, finite values and zero padding, then returns the valid FID. This project's complex convention is **real − i·imaginary**. Sweep width, carrier and observation frequency come from acquisition metadata. |
-| [Transform](processing.py): `transform_fid` | Checks skip/FFT sizes; removes `skip` startup points; multiplies by an exponential window; Fourier-transforms and centers the frequency bins. `lb_hz` trades sharper lines for stronger attenuation of late FID data. Larger `nfft` zero-fills for a finer grid, without adding acquired resolution. |
-| [Initial phase](processing.py): `apply_phase`; nmrglue `autops` | Manual `p0` rotates all points equally; `p1` adds a linear ramp across the spectrum. ACME searches these angles using a score based on the real spectrum's derivative entropy and negative intensity. It supplies a starting phase estimate. See the primary [manual-phase](https://nmrglue.readthedocs.io/en/latest/reference/generated/nmrglue.process.proc_base.ps.html) and [automatic-phase](https://nmrglue.readthedocs.io/en/latest/reference/generated/nmrglue.process.proc_autophase.autops.html) API documentation. |
-| [Local complex fit](processing.py): `fit_complex_anchor`, `_pattern`; [patterns](_multiplets.py): `line_pattern` | Fits a configured singlet/multiplet plus complex linear background to both channels. Estimates center, width, J and phase; checks convergence, residual and parameter bounds. The configured `width` is a **half-width** in ppm. |
-| [Referencing](processing.py): reference block in `process_1d` | Fits near the reference's **instrument-axis** `center`, then adds `target_ppm − fitted_center` to every ppm coordinate. Example: fitted 7.2477 → target 7.2600 gives +0.0123 ppm. This step records the fitted phase but applies only the coordinate shift. |
-| [Phase refinement](processing.py): anchors block in `process_1d` | Fits anchors on the **referenced** axis, unwraps their phases and fits a straight phase-versus-ppm line. Multiplication by `exp(-i × phase_line)` corrects the whole complex spectrum. Two anchors define a line; three or more can test agreement with that line. Individual anchor-fit checks apply in either case. |
-| [Global baseline](processing.py): `polynomial_baseline` | Optional correction using explicitly chosen quiet regions: degree 0 uses their median; degrees 1–3 fit a polynomial. Subtracts it from the real component and retains the correction separately. |
-| [Container](models.py): `Spectrum1D`; [storage](storage.py): `save_spectrum`, `load_spectrum` | Packages the ppm axis, complex signal and metadata. Arrays are checked, copied, stored ascending and made read-only; plots display high ppm on the left. `save_spectrum` stores the spectrum and metadata; the CLI saves intermediate arrays separately. |
-| [Measurements](measurements.py): `measure`, `flank_baseline`, `integrate_region`, `fit_lineshape` | Works on the **phased real signal**. Each integral uses its own two baseline flanks, excludes declared overlaps and interpolates window edges. Fits separate configured Lorentzian or Voigt components, including first-order `td`, `dt`, and `tt`, and retain residuals. A full fitted-model area differs from a finite-window integral. |
-| [Local fitting](measurements.py): `fit_local_lineshape`, `compare_lineshapes` | Applies a supplied local phase or estimates it once from a complex Lorentzian anchor. Both line shapes use the same data and mask so you can compare their residuals and areas. See the [worked example](README.md#local-phase-and-line-shape-comparison). |
-| [Plots](plotting.py): `plot_spectrum`, `plot_integrals`, `plot_fit`; [viewer](viewer.py): `Viewer`, `launch` | Show spectra, backgrounds, fits and labels. Viewer area normalization uses raw signed regional area; reported measurements use the explicitly baseline-corrected areas. Display edits leave the stored numerical spectrum unchanged. |
+| [Entry point](../../Scripts/nmrtoolkit/__main__.py); [CLI](../../Scripts/nmrtoolkit/cli.py): `main`, `run_processing` | Reads the recipe, resolves its source path, chooses the processor and saves a new run. Existing destinations are refused. |
+| [Reader](../../Scripts/nmrtoolkit/reading.py): `parse_jdf`, `_mode`, `read_jdf`; `JDFData` | Uses nmrglue to decode JEOL metadata/binary data, checks encoding, lengths, finite values and zero padding, then returns the valid FID. This project's complex convention is **real − i·imaginary**. Sweep width, carrier and observation frequency come from acquisition metadata. |
+| [Transform](../../Scripts/nmrtoolkit/processing.py): `transform_fid` | Checks skip/FFT sizes; removes `skip` startup points; multiplies by an exponential window; Fourier-transforms and centers the frequency bins. `lb_hz` trades sharper lines for stronger attenuation of late FID data. Larger `nfft` zero-fills for a finer grid, without adding acquired resolution. |
+| [Initial phase](../../Scripts/nmrtoolkit/processing.py): `apply_phase`; nmrglue `autops` | Manual `p0` rotates all points equally; `p1` adds a linear ramp across the spectrum. ACME searches these angles using a score based on the real spectrum's derivative entropy and negative intensity. It supplies a starting phase estimate. See the primary [manual-phase](https://nmrglue.readthedocs.io/en/latest/reference/generated/nmrglue.process.proc_base.ps.html) and [automatic-phase](https://nmrglue.readthedocs.io/en/latest/reference/generated/nmrglue.process.proc_autophase.autops.html) API documentation. |
+| [Local complex fit](../../Scripts/nmrtoolkit/processing.py): `fit_complex_anchor`; [patterns](../../Scripts/nmrtoolkit/_multiplets.py): `line_pattern` | Fits a configured singlet/multiplet plus complex linear background to both channels. Estimates center, width, J and phase; checks convergence, residual and parameter bounds. The configured `width` is a **half-width** in ppm. |
+| [Referencing](../../Scripts/nmrtoolkit/processing.py): reference block in `process_1d` | Fits near the reference's **instrument-axis** `center`, then adds `target_ppm − fitted_center` to every ppm coordinate. Example: fitted 7.2477 → target 7.2600 gives +0.0123 ppm. This step records the fitted phase but applies only the coordinate shift. |
+| [Phase refinement](../../Scripts/nmrtoolkit/processing.py): anchors block in `process_1d` | Fits anchors on the **referenced** axis, unwraps their phases and fits a straight phase-versus-ppm line. Multiplication by `exp(-i × phase_line)` corrects the whole complex spectrum. Two anchors define a line; three or more can test agreement with that line. Individual anchor-fit checks apply in either case. |
+| [Global baseline](../../Scripts/nmrtoolkit/processing.py): `polynomial_baseline` | Optional correction using explicitly chosen quiet regions: degree 0 uses their median; degrees 1–3 fit a polynomial. Subtracts it from the real component and retains the correction separately. |
+| [Container](../../Scripts/nmrtoolkit/models.py): `Spectrum1D`; [storage](../../Scripts/nmrtoolkit/storage.py): `save_spectrum`, `load_spectrum` | Packages the ppm axis, complex signal and metadata. Arrays are checked, copied, stored ascending and made read-only; plots display high ppm on the left. `save_spectrum` stores the spectrum and metadata; the CLI saves intermediate arrays separately. |
+| [Measurements](../../Scripts/nmrtoolkit/measurements.py): `measure`, `flank_baseline`, `integrate_region`, `fit_lineshape` | Works on the **phased real signal**. Each integral uses its own two baseline flanks, excludes declared overlaps and interpolates window edges. Fits separate configured Lorentzian/Voigt components, including first-order `td`, `dt`, and `tt`, and retain residuals. Coupling order follows the pattern letters. A full fitted-model area differs from a finite-window integral. |
+| [Local fitting](../../Scripts/nmrtoolkit/measurements.py): `fit_local_lineshape`, `compare_lineshapes` | Applies a supplied scalar phase or estimates it once with a checked complex Lorentzian anchor, then fits the corrected real profile. The comparison retains both Lorentzian/Voigt fits on identical data and masks, with full/included area differences and fit warnings. See the [example](../../Scripts/nmrtoolkit/README.md#local-phase-and-line-shape-comparison). |
+| [Plots](../../Scripts/nmrtoolkit/plotting.py): `plot_spectrum`, `plot_integrals`, `plot_fit`; [viewer](../../Scripts/nmrtoolkit/viewer.py): `Viewer`, `launch` | Show spectra, backgrounds, fits and labels. Viewer area normalization uses raw signed regional area; reported measurements use the explicitly baseline-corrected areas. Display edits leave the stored numerical spectrum unchanged. |
 
 `cosy.py`, `heteronuclear.py` and `correlations.py` handle 2D work. `SignalsAPI`
 retrieves experimental records. They are separate from this basic ¹H route.
@@ -591,11 +591,16 @@ edges. The saved intermediate arrays let those questions be checked directly.
 
 ## 6. Typical 2D workflows in this project
 
+For **signed, multiplicity-edited HSQC**, use the
+[phase-sensitive processing guide](HSQC_PROCESSING.md). The shared diagram
+and comparison table below retain the historical magnitude workflow for
+reproducing existing recipes; the signed path is described separately.
+
 This section describes the **validated JEOL NUS magnitude workflows** currently
 implemented for COSY, HSQC and HMBC. It is the processing sequence used by our
 shared code; other acquisition encodings can require different quadrature or
-phase handling. The supported families are checked in [reading.py](reading.py),
-and the HSQC/HMBC recipe fields are implemented in [heteronuclear.py](heteronuclear.py).
+phase handling. The supported families are checked in [reading.py](../../Scripts/nmrtoolkit/reading.py),
+and the HSQC/HMBC recipe fields are implemented in [heteronuclear.py](../../Scripts/nmrtoolkit/heteronuclear.py).
 
 ### 6.1 What the two dimensions contain
 
@@ -701,7 +706,7 @@ sample context.
 
 | Feature | COSY | HSQC | HMBC |
 |---|---|---|---|
-| Main function | [`process_cosy`](cosy.py) | [`process_hsqc`](heteronuclear.py) | [`process_hmbc`](heteronuclear.py) |
+| Main function | [`process_cosy`](../../Scripts/nmrtoolkit/cosy.py) | [`process_hsqc`](../../Scripts/nmrtoolkit/heteronuclear.py) | [`process_hmbc`](../../Scripts/nmrtoolkit/heteronuclear.py) |
 | Display axes | F2 ¹H; F1 ¹H | F2 ¹H; F1 ¹³C | F2 ¹H; F1 ¹³C |
 | Decoded signal | One complex FID matrix | Two complex echo matrices | One complex FID matrix |
 | Direct window | Sine over retained direct points | Exponential broadening plus end taper | Sine over retained direct points |
@@ -718,7 +723,7 @@ window, with a local interpolation. It is not the complex multiplet fit used for
 the intended reference in both dimensions. The processor keeps the map
 unsymmetrized, allowing me to inspect reciprocal support rather than creating it.
 
-**HSQC echoes:** the four decoded real planes form two complex echoes. Each echo
+**Legacy magnitude HSQC echoes (recipes without `phase`):** the four decoded real planes form two complex echoes. Each echo
 gets its own direct transform, reconstruction and F1 transform. The code reflects
 echo 1 around the **actual carbon carrier**, rather than using a universal carrier
 value. The current implementation requires an even indirect FFT size for this
@@ -735,17 +740,22 @@ remaining-crude example, C 224.8175 minus one 230.0844 ppm spectral width gives
 C −5.2669, consistent with the separately reviewed SiMe feature. The processor
 retains the measured coordinate and does not automatically move that signal.
 
-These three processors produce **magnitude maps**. Their workflow has no ACME or
-1D phase-anchor step. HSQC retains unphased complex data for subsequent phase
-work, but the displayed magnitudes do not supply edited CH/CH₂ signs. Their
-intensities support comparison and artifact review; the current amount estimates
-come from the separately processed ¹H measurements.
+The workflow/table above describes **magnitude maps** for COSY, HMBC and legacy
+HSQC recipes. **Signed HSQC is now available:** a `phase` block selects
+hypercomplex P/N conversion, metadata-based FIR-delay handling, direct and
+indirect phase corrections, and grouped NUS reconstruction that preserves
+opposite editing signs. It supports the audited NUS and uniform acquisitions,
+keeps all four quadratures, and has no even-FFT-size restriction. See the
+[signed HSQC guide](HSQC_PROCESSING.md) for phase conventions, calibration,
+independent controls and full recipe settings. HSQC intensities support
+comparison and artifact review; amounts still come from separately processed ¹H.
 
 The main recipe settings make the handoff from my choices to the code explicit:
 
 | Setting | Meaning in the current 2D code |
 |---|---|
-| `direct_skip`, `direct_nfft`, `indirect_nfft` | Required startup removal and FFT sizes. They must retain the acquired direct data and the physical indirect grid; HSQC requires an even `indirect_nfft`. |
+| `direct_skip`, `direct_nfft`, `indirect_nfft` | Required startup removal and FFT sizes. They must retain the acquired direct data and the physical indirect grid; only legacy magnitude HSQC requires an even `indirect_nfft`. Signed HSQC accepts `direct_skip: "digital_filter"` for metadata-derived delay compensation. |
+| HSQC `phase`, `first_point` | A phase block selects signed processing; carrier-pivoted direct/indirect phases and calibration source are required. First-point weights default to 0.5 on each dimension. See the signed guide. |
 | `thresholds`, `iterations` | Two distinct reconstruction strengths, default `[0.004, 0.001]`, and a fixed iteration count, default `180`. I review their suitability for the acquisition. |
 | `crop_ppm` | Optional increasing proton bounds after referencing; without a crop, the full transformed proton axis is retained. |
 | COSY `reference` | `target_ppm`, `source`, and optional `search_width_ppm` / `indirect_search_width_ppm`. Code estimates the two reference positions. |
@@ -778,54 +788,57 @@ comparisons would need an explicit processor extension.
    pattern, known controls and alternative structures. The report identifies what
    is observed and the level of assignment confidence separately.
 
-Profile `max` takes a maximum across the selected band; `sum` adds sampled bins.
+Profile `max` takes a maximum across the selected band. For a signed absorption
+map the default is `absmax`, which retains the sign of the largest response by
+magnitude. The `sum` reduction adds sampled bins.
 Neither operation automatically subtracts local background. The generic shared
 helpers report these quantities without noise-significance or concentration
 estimates. They require the region to lie inside the measured axes and contain
 sampled points. Additional background/line-width investigations currently remain
 in the relevant reaction-specific analyses.
 
-For a runnable local example, this uses the small HSQC control saved during shared
-tool validation (an existing project artifact, not included in the code-only clone):
+This example constructs a signed map with a negative crosspeak at 3.00 ppm
+(¹H) and 40.0 ppm (¹³C), then extracts it from a box and a carbon strip.
 
 ```python
-from nmrtoolkit.storage import load_spectrum
+import numpy as np
+from nmrtoolkit import Spectrum2D
 from nmrtoolkit.correlations import region_maxima, strip_profile
 
-hsqc = load_spectrum(
-    "Scripts/nmrtoolkit_validation/heteronuclear_20261023/hsqc_control/spectrum.npz")
-# Analyst chooses the box; code returns measured maxima from the selected maps.
-peaks = region_maxima(hsqc, [2.13, 2.16], [29, 31], map_names=[
-    "schedule_fft", "conservative", "sensitive", "echo0_sensitive", "echo1_sensitive"])
-for name, peak in peaks.items():
-    print(name, round(peak["proton_ppm"], 5), round(peak["carbon_ppm"], 3),
-          peak["on_boundary"])
-carbon_strip = strip_profile(hsqc, [2.13, 2.16], along="carbon", map_name="sensitive")
-assert len(carbon_strip["axis_ppm"]) == len(carbon_strip["values"])
+proton = np.linspace(2.90, 3.10, 21)
+carbon = np.linspace(35.0, 45.0, 21)
+signal = -np.exp(-((proton[None, :] - 3.0) / 0.025)**2
+                 -((carbon[:, None] - 40.0) / 1.5)**2)
+hsqc = Spectrum2D(proton, carbon, {"sensitive": signal}, 500.0, 125.0, "1H", "13C",
+                  metadata={"map_kinds": {"sensitive": "signed absorption"}})
+
+peak = region_maxima(hsqc, [2.95, 3.05], [37.0, 43.0])["sensitive"]
+print(peak["proton_ppm"], peak["carbon_ppm"], peak["intensity"])  # 3.0 40.0 -1.0
+strip = strip_profile(hsqc, [2.95, 3.05], along="carbon")
+assert strip["values"][strip["axis_ppm"].index(40.0)] == -1.0
 ```
 
-Here the selected proton band and C 29–31 search box express the question I chose.
-The returned coordinates are measured grid positions. I then inspect whether
-their agreement and the accompanying strip support the known methyl control.
+For a measured spectrum, choose the proton band and carbon search window
+from the data. Compare the extremum, its sign, and the surrounding crosspeak
+shape on the grid FFT and each reconstruction.
 The shared `correlate` command supports H/C spectra; it currently does not accept
 COSY's H/H axes. For COSY I use its saved `Spectrum2D` maps and reaction-specific
 correlation/profile code while keeping the same review principles.
 
 ### 6.5 Typical commands and review points
 
-Local example recipes are available for [COSY](../../Analysis/CL-024/Toolkit/IntendedCrude2_COSY.json),
-[HSQC](../../Analysis/CL-030/SharedToolkit_20261023/hsqc_crude2.json) and
-[HMBC](../../Analysis/CL-030/SharedToolkit_20261023/hmbc_remaining.json).
-Their numerical settings and reference evidence belong to those acquisitions.
+For your own acquisition, prepare a processing recipe with its source JDF,
+`mode: "hsqc"` and [signed HSQC settings](HSQC_PROCESSING.md). Prepare a
+correlation recipe with your chosen regions or strips. Substitute those two
+recipe paths in the following commands.
 
 ```powershell
-$recipe = 'Analysis\CL-030\SharedToolkit_20261023\hsqc_crude2.json'
+$recipe = 'my_hsqc_recipe.json'
+$correlations = 'my_correlation_recipe.json'
 $run = .\.venv\Scripts\python.exe -m nmrtoolkit process --recipe $recipe
 .\.venv\Scripts\python.exe -m nmrtoolkit view "$run\spectrum.npz"
-# After map/reference review, extract the explicitly chosen HSQC control box.
-.\.venv\Scripts\python.exe -m nmrtoolkit correlate "$run\spectrum.npz" --recipe Analysis\CL-030\SharedToolkit_20261023\correlations.json
-# Independent H/C display limits; the saved data remain unchanged.
-.\.venv\Scripts\python.exe -m nmrtoolkit plot "$run\spectrum.npz" --map sensitive --region 2.1 2.2 --yregion 25 35 --out "$run\control_region.png"
+.\.venv\Scripts\python.exe -m nmrtoolkit correlate "$run\spectrum.npz" --recipe $correlations
+.\.venv\Scripts\python.exe -m nmrtoolkit plot "$run\spectrum.npz" --map sensitive --out "$run\signed_map.png"
 ```
 
 Before interpreting the result, I check reference controls on both axes, nominal
