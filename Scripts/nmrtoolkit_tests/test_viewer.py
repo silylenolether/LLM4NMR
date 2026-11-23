@@ -35,6 +35,23 @@ def map_spectrum():
     return Spectrum2D(x, y, {"signed": z, "alternate": z * .5}, 500, 125, "1H", "13C")
 
 
+def test_view_command_opens_demo_without_files_and_honors_explicit_path(tmp_path, monkeypatch):
+    from nmrtoolkit.cli import main
+
+    viewers = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("nmrtoolkit.viewer.launch",
+                        lambda *args, **kwargs: viewers.append(Viewer(*args, **kwargs)))
+    assert main(["view"]) == 0
+    spectrum = viewers[0].spectra[0]
+    assert "Synthetic" in spectrum.metadata["name"]
+    peak_mask = (spectrum.real[1:-1] > spectrum.real[:-2]) & (spectrum.real[1:-1] > spectrum.real[2:])
+    np.testing.assert_allclose(spectrum.ppm[1:-1][peak_mask], [1.25, 1.993, 2.007], atol=.0003)
+    assert main(["view", "missing.npz"]) == 2
+    assert len(viewers) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_focus_fit_scale_labels_and_save_roundtrip_without_data_change(tmp_path):
     spectra = pair()
     originals = [s.signal.copy() for s in spectra]
@@ -157,11 +174,12 @@ def test_real_qt_canvas_toolbar_and_callbacks_offscreen(tmp_path):
     output = tmp_path / "qt_viewer.png"
     script = """
 import sys
+from PySide6.QtWidgets import QApplication
+app = QApplication([])  # Start Qt on its offscreen platform before Matplotlib checks for a desktop.
 import matplotlib
 matplotlib.use('QtAgg')
 import numpy as np
 import matplotlib.pyplot as plt
-from PySide6.QtWidgets import QApplication
 from nmrtoolkit.models import Spectrum1D
 from nmrtoolkit.viewer import Viewer
 x = np.linspace(0, 12, 3000)

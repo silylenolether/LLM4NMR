@@ -4,21 +4,38 @@ Use this package to bring experiment records into a reaction's analysis folder. 
 
 ## Environment and credentials
 
-Run from the repository root using the shared environment and root `pyproject.toml`:
+Follow the [repository setup instructions](../../README.md) first. The project
+installation includes `SignalsAPI` and the HTML rendering libraries
+`beautifulsoup4` and `markdownify`. From the repository root on Windows, run
+the offline tests using the project environment:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[test]"
 .\.venv\Scripts\python.exe -m pytest Scripts\SignalsAPI\tests -q
 ```
 
-Import `SignalsAPI` after the editable install. There is no separate API environment or launcher. Credential precedence is:
+These tests supply an in-memory notebook and create temporary snapshots. They
+run without a Signals account, lab files, or network access. Opening a snapshot
+you already have with `load_snapshot` also works offline.
+
+Live retrieval requires network access, a Signals Notebook API key, and
+permission to read the experiment. The default client uses the Stanford
+Signals tenant. It looks for the key in this order:
 
 1. Process environment variable `SIGNALS_API_KEY`.
-2. `Scripts/SignalsAPI/.secrets/signals-api-key.dpapi`, decrypted under the owning Windows account.
+2. A Windows-encrypted key beside the installed package. With the repository's
+   editable install, the path is `Scripts/SignalsAPI/.secrets/signals-api-key.dpapi`.
 
-An encrypted key that fails to decrypt raises an error. Preserve `.secrets/` during code cleanup; it is ignored by version control. Use `protect_signals_key.ps1` to provision or replace the encrypted key.
-Never copy key values into code, output manifests, command history or chat, and never log request headers.
-The client restricts saved credentials to the Stanford API origin and blocks redirects.
+On Windows, the [key provisioning script](protect_signals_key.ps1) accepts
+`-Source` pointing to a file containing only the key. After verifying the
+encrypted copy it removes the plaintext source. Decryption requires Windows
+PowerShell or PowerShell 7 and the same Windows account. For other installation
+layouts or operating systems, supply `SIGNALS_API_KEY` through your environment or secret manager. Keep keys out
+of code, manifests, shell history and logs.
+
+For a different tenant, construct
+`SignalsClient(key=tenant_key, base=tenant_api_base)` with that tenant's key
+and HTTPS API base. The default credential lookup is scoped to the Stanford
+base. Requests block redirects.
 
 ## Select the smallest useful mode
 
@@ -33,23 +50,22 @@ Use INSPECT for discovery, NOTES for reading the experiment, and FULL when origi
 
 ## Typical reaction workflow
 
-Save experiment-specific records beside that reaction's analysis:
+For live retrieval, enter the name or EID of an experiment you own. For a
+shared experiment, omit the `owner="me"` filter. Choose a writable output
+folder alongside the reaction analysis.
 
 ```python
 from pathlib import Path
 from SignalsAPI import SignalsClient, NOTES, retrieve_experiment, load_snapshot
 
-client = SignalsClient()
-found = client.find_experiments("CL-26-034", owner="me")
-record = client.get_experiment("CL-26-034", owner="me")
-
+reaction_folder = Path(input("Reaction folder (for example, Analysis/CL-001): ").strip())
 snapshot = retrieve_experiment(
-    record["eid"],
-    output_root=Path("Analysis/CL-034/notes/signals"),
+    input("Experiment name or EID: ").strip(),
+    output_root=reaction_folder / "notes" / "signals",
     mode=NOTES,
     owner="me",
     refresh=True,  # Explicit request for a fresh copy; earlier snapshots remain.
-    client=client,
+    client=SignalsClient(),
 )
 print(snapshot.folder)
 print(snapshot.manifest["status"], snapshot.manifest["attachments"])
@@ -57,8 +73,8 @@ print(snapshot.notes_path, snapshot.pdf_path)
 
 # Later, reopen this exact folder without credentials or network access.
 saved = load_snapshot(snapshot.folder)
-section_eid = saved.manifest["items"][0]["eid"]
-section_files = saved.files_for(section_eid)
+for item in saved.manifest["items"]:
+    print(item["name"], saved.files_for(item["eid"]))
 ```
 
 Check returned identity, owner, `truncated`, failures and omissions before using a record.
@@ -96,14 +112,14 @@ not separate requests for every child section.
 `refresh=True` always creates a new timestamped folder. Earlier snapshots remain
 available; use `load_snapshot` to reopen an exact snapshot entirely offline.
 
-Inspect `manifest.status`, `inventory_complete`, `failures`, `omitted` and `render_warnings`.
+Inspect `snapshot.manifest["status"]`, `inventory_complete`, `failures`, `omitted` and any `render_warnings`.
 A `complete` NOTES snapshot can intentionally omit attachment binaries: completeness is scoped to the selected mode.
 `max_items` bounds the inventory; increase it and refresh when the saved inventory is truncated.
 Sizes are often unavailable in API metadata; `size_bytes=None` means unknown, not zero bytes.
 
 Attachment states are explicit:
 
-| `manifest.attachments.state` | Meaning |
+| `snapshot.manifest["attachments"]["state"]` | Meaning |
 | --- | --- |
 | `none` | Complete inventory contains no attachments. |
 | `not_requested` | Attachments were indexed; this mode did not request their files. |
@@ -135,14 +151,12 @@ Successful FULL exports retain decoded originals/TOC; the raw MIME is kept when 
 
 ## Validation and tenant-specific behavior
 
-The full local research workspace keeps checks, artifacts, and remaining coverage
-gaps in `Scripts/SignalsAPI/validation/REPORT.md`. That report and its retrieved
-records are excluded from the code-only Git repository.
-Tenant tests verified JSON `Accept: application/vnd.api+json`, with search bodies using `Content-Type: application/json`.
-Keyword name search avoids broad token matches for hyphenated experiment names. Owner search is explicit and checked: `GET /entities?includeOptions=mine` returned other owners during testing.
-Related owner metadata remains usable when the user-directory endpoints return 403.
-The full local workspace also keeps downloaded API definitions in
-`Scripts/SignalsAPI/reference/`; those reference downloads are excluded from Git.
+The [offline retrieval tests](tests/test_retrieval.py) cover search, export,
+revision checks, failures, and reopening a snapshot after moving its folder.
+The client requests JSON with `Accept: application/vnd.api+json` and sends
+search bodies as `application/json`. Searches use keyword matching for
+hyphenated experiment names. When an owner filter is supplied, the client
+also checks the owner of each returned record.
 
 ## Common errors
 

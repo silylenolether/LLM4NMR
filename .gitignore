@@ -9,6 +9,9 @@
 !/requirements-lock.txt
 !/Scripts/
 !/Docs/
+!/Analysis/
+/Analysis/*
+!/Analysis/report_template.md
 
 # Python environments and generated caches, anywhere in the repository.
 .venv/
