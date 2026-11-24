@@ -19,7 +19,8 @@ import urllib.request
 COMMIT = "d97042eb411bb01166722d0ece044664f2828092"
 MODEL_DIRECTORY = "models/Predict_SMILES_FF_GPR/"
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ENV = ROOT / ".venv-predict-cascade"
+LOCAL = Path(__file__).resolve().parent / "local"
+DEFAULT_ENV = LOCAL / "cascade"
 
 
 def fetch_assets(install):
@@ -73,7 +74,7 @@ def main():
         raise SystemExit("Install uv or make it available on PATH, then rerun setup.")
     cache = ROOT / "tmp" / "cache" / "cascade"
     settings = {**os.environ, "UV_CACHE_DIR": str(cache / "uv"),
-                "UV_PYTHON_INSTALL_DIR": str(ROOT / ".shift-engine-runtimes" / "cascade" / "python"),
+                "UV_PYTHON_INSTALL_DIR": str(LOCAL / "runtimes" / "cascade" / "python"),
                 "UV_PYTHON_BIN_DIR": str(cache / "bin"), "UV_NO_CONFIG": "1", "UV_NO_PROJECT": "1",
                 "UV_PYTHON_INSTALL_REGISTRY": "0", "UV_LINK_MODE": "copy"}
     cache.mkdir(parents=True, exist_ok=True)

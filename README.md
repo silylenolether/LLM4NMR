@@ -49,7 +49,7 @@ workstation. For example, this predicts ethyl acetate into one results folder.
 | MagNET | ¹H/¹³C shifts on a geometry optimized by the AIMNet2 neural network | [Adams et al., preprint](https://doi.org/10.26434/chemrxiv.15005989/v1) · [code and weights](https://github.com/ekwan/MagNET) |
 
 The small files in `Scripts/nmrtoolkit/` are adapters. Each calls the engine's
-own Python environment under `.venv-predict-<engine>`. Setup installs dependencies
+own Python environment under `Scripts/shift_engines/local/<engine>/`. Setup installs dependencies
 and downloads existing model weights once. The agent then makes local predictions.
 `--conformers` controls starting geometries. For CSP5 and CASCADE, `--temperature-k`
 controls their population weights. Each run stores results and diagnostics under

@@ -15,6 +15,7 @@
 
 # Python environments and generated caches, anywhere in the repository.
 .venv/
+/Scripts/shift_engines/local/
 __pycache__/
 .pytest_cache/
 pytest_cache/

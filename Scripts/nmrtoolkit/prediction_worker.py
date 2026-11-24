@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 def run_worker(engine, script, request, workdir, executable=None):
     root = Path(__file__).resolve().parents[2]
-    default = root / f".venv-predict-{engine}" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    default = root / "Scripts" / "shift_engines" / "local" / engine / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     python = Path(shutil.which(executable) or executable).expanduser().resolve() if executable else default
     if not python.is_file():
         raise FileNotFoundError(f"{engine} environment missing at {python}. "

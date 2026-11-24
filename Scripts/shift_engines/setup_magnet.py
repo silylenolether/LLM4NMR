@@ -11,7 +11,7 @@ from urllib.request import urlopen
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ENV = ROOT / ".venv-predict-magnet"
+ENV = Path(__file__).resolve().parent / "local" / "magnet"
 MODELS = ENV / "share" / "magnet"
 HF = "https://huggingface.co/ekwan16/MagNET/resolve/fe222d1894afb2d954fe8d2e67e70731a006c8d2/"
 ZOO = "https://raw.githubusercontent.com/zubatyuk/aimnet-model-zoo/aeb1d48c04945376b0a55ccf06546ff98f4f6ac5/aimnet2/"

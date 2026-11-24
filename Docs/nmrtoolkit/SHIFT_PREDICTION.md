@@ -29,21 +29,25 @@ The project Python runs the small adapters in `Scripts/nmrtoolkit/`. Each adapte
 .\.venv\Scripts\python.exe .\Scripts\shift_engines\setup_magnet.py
 ```
 
-| Engine | Windows checkout location | What setup installs |
+All paths in this table are relative to `Scripts/shift_engines/local/`, the Git-ignored folder for predictor installations.
+
+| Engine | Installation location | What setup installs |
 |---|---|---|
-| CSP5 0.3.2 | `.venv-predict-csp5/csp5-0.3.2/src/csp5/`, weights in `models/` | Original Python prediction source and bundled weights from the verified PyPI archive, plus CPU PyTorch. Linux and macOS wheels are available upstream. |
-| CASCADE-2.0 | `.venv-predict-cascade/share/cascade2/` | Pinned upstream network, preprocessor and trained carbon weights plus TensorFlow. Its Python 3.10 runtime is in `.shift-engine-runtimes/cascade/python/`. |
-| MagNET 0.2.1 | `.venv-predict-magnet/Lib/site-packages/magnet/`, weights in `.venv-predict-magnet/share/magnet/` | Published `magnet-nmr` package, six MagNET shift checkpoints, the AIMNet2 geometry model and CPU dependencies. AIMNet2 predicts forces using a neural network. |
-| FullSSPrUCe (optional) | The selected Conda environment's `site-packages/fullsspruce/`, weights in `default_predict_models/` | The upstream package supplies its own checkpoints. Its tinygraph dependency requires a compatible C++ compiler. Live inference was unavailable on this Windows workstation. |
+| CSP5 0.3.2 | `csp5/csp5-0.3.2/src/csp5/`, weights in `models/` | Original Python prediction source and bundled weights from the verified PyPI archive, plus CPU PyTorch. Linux and macOS wheels are available upstream. |
+| CASCADE-2.0 | `cascade/share/cascade2/` | Pinned upstream network, preprocessor and trained carbon weights plus TensorFlow. Its Python 3.10 runtime is in `runtimes/cascade/python/`. |
+| MagNET 0.2.1 | `magnet/Lib/site-packages/magnet/`, weights in `magnet/share/magnet/` | Published `magnet-nmr` package, six MagNET shift checkpoints, the AIMNet2 geometry model and CPU dependencies. AIMNet2 predicts forces using a neural network. |
+| FullSSPrUCe (optional) | `fullsspruce/` (or a configured Conda environment), package in `site-packages/fullsspruce/`, weights in `default_predict_models/` | The upstream package supplies its own checkpoints. Its tinygraph dependency requires a compatible C++ compiler. Live inference was unavailable on this Windows workstation. |
 
 To use FullSSPrUCe on a compatible Linux host, build the authors' environment there, alongside the toolkit. These commands use the checkout as the working directory and place source and dependencies in dedicated folders.
 
 ```sh
-git clone https://github.com/thejonaslab/fullsspruce-public .shift-engine-runtimes/fullsspruce-src
-git -C .shift-engine-runtimes/fullsspruce-src checkout de4fcad693eccca469b12e3505d8c3d8fe2458d5
-conda env create --prefix "$PWD/.venv-predict-fullsspruce" --file .shift-engine-runtimes/fullsspruce-src/environment.yml
-conda activate "$PWD/.venv-predict-fullsspruce"
-(cd .shift-engine-runtimes/fullsspruce-src && python setup.py install)
+local_dir="$PWD/Scripts/shift_engines/local"
+mkdir -p "$local_dir/runtimes"
+git clone https://github.com/thejonaslab/fullsspruce-public "$local_dir/runtimes/fullsspruce-src"
+git -C "$local_dir/runtimes/fullsspruce-src" checkout de4fcad693eccca469b12e3505d8c3d8fe2458d5
+conda env create --prefix "$local_dir/fullsspruce" --file "$local_dir/runtimes/fullsspruce-src/environment.yml"
+conda activate "$local_dir/fullsspruce"
+(cd "$local_dir/runtimes/fullsspruce-src" && python setup.py install)
 ```
 
 Use a PyTorch version compatible with the upstream whole-model checkpoints (before 2.6). Launch `nmrtoolkit predict` from the normal toolkit environment. It discovers the engine environments by name. Use `--fullsspruce-python` for an existing installation at a different location on the same host. [Upstream instructions](https://github.com/thejonaslab/fullsspruce-public/tree/de4fcad693eccca469b12e3505d8c3d8fe2458d5)

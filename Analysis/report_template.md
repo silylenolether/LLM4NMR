@@ -76,6 +76,8 @@ repeats >1 day apart. Choose an appropriate common area-based scale. -->
 
 [Explain important matches, contradictions, and discriminating alternatives. Identify evidence transferred from other experiments. Include annotated 2D spectra where available.]
 
+[For proposed structures, name the predictor and solvent, link its output, and compare diagnostic shifts with the measured spectrum and 2D correlations.]
+
 <!-- New identities need structures and integration/literature comparisons.
 Give species >5% of the largest interesting species detailed attention; name the
 reference, excluding solvents/standard/deliberately excess reagents. Smaller

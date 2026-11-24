@@ -11,7 +11,7 @@ from urllib.request import urlopen
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ENV = ROOT / ".venv-predict-csp5"
+ENV = Path(__file__).resolve().parent / "local" / "csp5"
 CACHE = ROOT / "tmp" / "csp5-uv-cache"
 VERSION = "0.3.2"
 SOURCE_URL = (
@@ -54,7 +54,7 @@ def install_windows_source():
                     source.extract(member, ENV, filter="data")
         marker.write_text(SOURCE_SHA256 + "\n")
     pth = ENV / "Lib" / "site-packages" / "csp5_prediction_source.pth"
-    pth.write_text(str(destination / "src") + "\n", encoding="utf-8")
+    pth.write_text(os.path.relpath(destination / "src", pth.parent) + "\n", encoding="utf-8")
 
 
 def main():
