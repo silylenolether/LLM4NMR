@@ -8,6 +8,7 @@ import sys
 import numpy as np
 from ._common import known_keys
 from .models import Spectrum1D, Spectrum2D
+from .prediction import ENGINES, run_prediction
 from .storage import read_json, write_json, save_spectrum, load_spectrum, versions
 
 RECIPE_KEYS = {"source", "mode", "processing", "sample", "plot_options", "plot_regions", "annotations",
@@ -162,6 +163,19 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("inspect", help="Inspect a raw JEOL acquisition without writing files")
     p.add_argument("source", type=Path)
+    p = sub.add_parser("predict", help="Predict chemical shifts from a proposed molecular structure")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--smiles", help="Isomeric SMILES for one molecule")
+    source.add_argument("--structure", type=Path, help="A single-molecule .mol or .sdf file")
+    p.add_argument("--engines", "--engine", nargs="+", choices=ENGINES, default=["csp5"],
+                   help="Predictors to run in parallel (default: csp5)")
+    p.add_argument("--solvent", default="cdcl3", help="Requested solvent (default: cdcl3)")
+    p.add_argument("--conformers", type=int, default=1, help="Requested starting conformers (default: 1)")
+    p.add_argument("--temperature-k", type=float, help="Conformer weighting temperature for CSP5/CASCADE (default: 298.15 K)")
+    p.add_argument("--no-plot", action="store_true", help="Save machine-readable results without a stick plot")
+    for engine, (name, _) in ENGINES.items():
+        p.add_argument(f"--{engine}-python", help=f"Python executable in the {name} inference environment")
+    p.add_argument("--out", type=Path, required=True, help="New output directory")
     p = sub.add_parser("process", help="Process a JSON recipe into a new run directory")
     p.add_argument("--recipe", type=Path, required=True)
     p.add_argument("--out", type=Path)
@@ -200,6 +214,11 @@ def main(argv=None):
             print(json.dumps(inspect_jdf(args.source), indent=2, default=json_default))
         elif args.command == "process":
             print(run_processing(args.recipe, args.out, args.run))
+        elif args.command == "predict":
+            print(run_prediction(smiles=args.smiles, structure=args.structure, engines=args.engines,
+                                 solvent=args.solvent, conformers=args.conformers, temperature_k=args.temperature_k,
+                                 plot=not args.no_plot, output=args.out,
+                                 executables={engine: getattr(args, f"{engine}_python") for engine in args.engines}))
         elif args.command == "measure":
             print(run_measurement(args.spectrum, args.recipe, args.out))
         elif args.command == "correlate":
