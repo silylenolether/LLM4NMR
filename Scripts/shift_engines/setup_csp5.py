@@ -10,9 +10,10 @@ import tarfile
 from urllib.request import urlopen
 
 
-ROOT = Path(__file__).resolve().parents[2]
-ENV = Path(__file__).resolve().parent / "local" / "csp5"
-CACHE = ROOT / "tmp" / "csp5-uv-cache"
+LOCAL = Path(__file__).resolve().parent / "local"
+ENV = LOCAL / "csp5"
+CACHE = LOCAL / "cache" / "csp5"
+UV_CACHE = LOCAL / "cache" / "uv"
 VERSION = "0.3.2"
 SOURCE_URL = (
     "https://files.pythonhosted.org/packages/0e/88/"
@@ -64,7 +65,7 @@ def main():
     if not uv:
         raise SystemExit("This setup helper requires uv on PATH.")
     python = ENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    options = {"env": {**os.environ, "UV_CACHE_DIR": str(CACHE)}, "check": True}
+    options = {"env": {**os.environ, "UV_CACHE_DIR": str(UV_CACHE)}, "check": True}
     if not python.is_file():
         subprocess.run([uv, "venv", "--python", sys.executable, str(ENV)], **options)
     requirements = REQUIREMENTS if os.name == "nt" else [*REQUIREMENTS, f"csp5=={VERSION}"]

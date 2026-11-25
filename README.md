@@ -38,22 +38,22 @@ use the CPU. CSP5, CASCADE-2.0 and MagNET have been tested on this Windows
 workstation. For example, this predicts ethyl acetate into one results folder.
 
 ```powershell
-.\.venv\Scripts\python.exe -m nmrtoolkit predict --smiles 'CCOC(=O)C' --engines csp5 cascade --conformers 5 --temperature-k 298.15 --no-plot --out .\predictions\ethyl-acetate
+.\.venv\Scripts\python.exe -m nmrtoolkit predict --smiles 'CCOC(=O)C' --engines csp5 cascade --conformers 5 --temperature-k 298.15 --correlations --no-plot --out .\Analysis\CL-XXX\predictions\ethyl-acetate
 ```
 
 | Engine | Output | Method reference and implementation |
 |---|---|---|
 | CSP5 | Solvent-aware ¹H and ¹³C shifts | [Rowlands et al., Digital Discovery](https://doi.org/10.1039/D6DD00524A) · [package](https://pypi.org/project/csp5/0.3.2/) |
 | CASCADE-2.0 | ¹³C shifts for neutral organic molecules | [Bhadauria et al., preprint](https://doi.org/10.26434/chemrxiv-2025-r8m9m) · [code and weights](https://github.com/asbhd/CASCADE-2.0) |
-| FullSSPrUCe (optional, prepared environment required) | ¹H/¹³C shifts, scalar couplings and uncertainties | [Williams et al., Chemical Science](https://doi.org/10.1039/D3SC01930F) · [upstream environment](https://github.com/thejonaslab/fullsspruce-public) |
 | MagNET | ¹H/¹³C shifts on a geometry optimized by the AIMNet2 neural network | [Adams et al., preprint](https://doi.org/10.26434/chemrxiv.15005989/v1) · [code and weights](https://github.com/ekwan/MagNET) |
 
 The small files in `Scripts/nmrtoolkit/` are adapters. Each calls the engine's
 own Python environment under `Scripts/shift_engines/local/<engine>/`. Setup installs dependencies
 and downloads existing model weights once. The agent then makes local predictions.
 `--conformers` controls starting geometries. For CSP5 and CASCADE, `--temperature-k`
-controls their population weights. Each run stores results and diagnostics under
-`--out`. [Installation paths, engine controls and output fields](Docs/nmrtoolkit/SHIFT_PREDICTION.md)
+controls their population weights. Each run stores atom-indexed results, uncertainties
+and diagnostics under `--out`, with a shift-labelled structure drawing; `--correlations` adds
+predicted HSQC/HMBC pair tables, and `--batch candidates.csv` predicts many structures with one model load. [Installation paths, engine controls and output fields](Docs/nmrtoolkit/SHIFT_PREDICTION.md)
 
 ## Functionality
 

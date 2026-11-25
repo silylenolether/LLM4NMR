@@ -72,8 +72,8 @@ def main():
     uv = shutil.which("uv")
     if not uv:
         raise SystemExit("Install uv or make it available on PATH, then rerun setup.")
-    cache = ROOT / "tmp" / "cache" / "cascade"
-    settings = {**os.environ, "UV_CACHE_DIR": str(cache / "uv"),
+    cache = LOCAL / "cache" / "cascade"
+    settings = {**os.environ, "UV_CACHE_DIR": str(LOCAL / "cache" / "uv"),
                 "UV_PYTHON_INSTALL_DIR": str(LOCAL / "runtimes" / "cascade" / "python"),
                 "UV_PYTHON_BIN_DIR": str(cache / "bin"), "UV_NO_CONFIG": "1", "UV_NO_PROJECT": "1",
                 "UV_PYTHON_INSTALL_REGISTRY": "0", "UV_LINK_MODE": "copy"}
@@ -108,10 +108,13 @@ def main():
     worker = ROOT / "Scripts" / "nmrtoolkit" / "predict_cascade.py"
     check = subprocess.run([str(python), str(worker), "--worker"], text=True, capture_output=True,
                            env={**settings, "CUDA_VISIBLE_DEVICES": "-1", "TF_CPP_MIN_LOG_LEVEL": "2"},
-                           input=json.dumps({"smiles": "c1ccccc1", "conformers": 1, "solvent": "CDCl3"}))
+                           input=json.dumps({"molecules": ["c1ccccc1"], "conformers": 1, "solvent": "CDCl3"}))
     if check.returncode:
         raise SystemExit(check.stderr)
-    atoms = json.loads(check.stdout)["shifts"]
+    result = json.loads(check.stdout)["results"][0]
+    if "error" in result:
+        raise SystemExit(result["error"])
+    atoms = result["shifts"]
     if [a["atom_index"] for a in atoms] != list(range(6)) or any(abs(a["shift_ppm"] - 128.51) > 0.06 for a in atoms):
         raise SystemExit("The installed model did not reproduce the upstream benzene example.")
     print(f"CASCADE-2.0 carbon model is ready. Interpreter: {python}")

@@ -26,5 +26,6 @@ def run_worker(engine, script, request, workdir, executable=None):
     if process.returncode:
         diagnostic = process.stderr.strip() or f"Worker exited with status {process.returncode}"
         (directory / "error.log").write_text(diagnostic + "\n", encoding="utf-8")
-        raise RuntimeError(f"{engine}: {diagnostic.splitlines()[-1]}. See {directory / 'error.log'}")
+        summary = diagnostic.splitlines()[-1].rstrip(".")
+        raise RuntimeError(f"{summary}. See {directory / 'error.log'}")
     return json.loads(process.stdout)

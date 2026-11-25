@@ -8,6 +8,7 @@ published atom tokenizer, graph features, readout, and output rescaling.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import math
 import os
@@ -19,14 +20,14 @@ import sys
 REVISION = "d97042eb411bb01166722d0ece044664f2828092"
 
 
-def predict(smiles: str, *, solvent: str, conformers: int, workdir: Path,
-            executable: str | None = None, temperature_k: float = 298.15) -> dict:
-    """Predict ¹³C shifts for a neutral organic candidate in its own interpreter."""
+def predict(molecules: list[str], *, solvent: str, conformers: int, workdir: Path,
+            executable: str | None = None, temperature_k: float = 298.15) -> list[dict]:
+    """¹³C shifts per neutral organic candidate (or {"error": ...}); the model loads once per batch."""
     if conformers < 1:
         raise ValueError("Specify at least one conformer.")
     from .prediction_worker import run_worker
-    request = {"smiles": smiles, "solvent": solvent, "conformers": conformers, "temperature_k": temperature_k}
-    return run_worker("cascade", __file__, request, workdir, executable)
+    request = {"molecules": molecules, "solvent": solvent, "conformers": conformers, "temperature_k": temperature_k}
+    return run_worker("cascade", __file__, request, workdir, executable)["results"]
 
 
 def atomic_number_tokenizer(atom):
@@ -58,7 +59,7 @@ def _conformers(smiles, count, temperature_k):
         stereo = list(Chem.FindPotentialStereo(mol))
     finally:
         Chem.SetAllowNontetrahedralChirality(allow_nontetrahedral)
-    has_unassigned_stereo = any(info.specified == Chem.StereoSpecified.Unspecified for info in stereo)
+    has_unassigned_stereo = any(info.specified != Chem.StereoSpecified.Specified for info in stereo)
     only_enantiomers = len(stereo) == 1 and stereo[0].type == Chem.StereoType.Atom_Tetrahedral
     if has_unassigned_stereo and not only_enantiomers:
         raise ValueError("Specify each stereocenter and alkene geometry, or predict its explicit candidates separately.")
@@ -98,13 +99,11 @@ def _conformers(smiles, count, temperature_k):
     return mol, ensemble, len(candidates), has_unassigned_stereo
 
 
-def _evaluate(data):
-    from rdkit import Chem, rdBase
-    import numpy as np
+@functools.cache
+def _model():
+    """Load the pinned preprocessor and network once per worker process."""
     import tensorflow as tf
 
-    temperature_k = data.get("temperature_k", 298.15)
-    mol, ensemble, n_converged, chose_enantiomer = _conformers(data["smiles"], data["conformers"], temperature_k)
     assets = Path(sys.prefix) / "share" / "cascade2"
     if not (assets / "revision.txt").is_file() or (assets / "revision.txt").read_text().strip() != REVISION:
         raise ValueError("Pinned CASCADE assets are missing. Rerun Scripts/shift_engines/setup_cascade.py.")
@@ -119,6 +118,17 @@ def _evaluate(data):
         preprocessor = pickle.load(handle)["preprocessor"]
     model = make_model()
     model.load_weights(str(assets / "best_model_val_mae.h5"))
+    return preprocessor, model
+
+
+def _evaluate(data):
+    from rdkit import Chem, rdBase
+    import numpy as np
+    import tensorflow as tf
+
+    temperature_k = data.get("temperature_k", 298.15)
+    mol, ensemble, n_converged, chose_enantiomer = _conformers(data["smiles"], data["conformers"], temperature_k)
+    preprocessor, model = _model()
     indices = np.array([a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 6])
     predictions, half_widths = [], []
     for cid, _, _ in ensemble:
@@ -147,7 +157,7 @@ def _evaluate(data):
     for atom, shift, sd, width in zip(indices, avg, spread, dominant_width):
         confidence = "low" if width >= 1.485774 else "moderate" if width >= 1.419831 else "high"
         shifts.append({"nucleus": "13C", "atom_index": int(atom), "shift_ppm": float(shift),
-                       "conformer_sd_ppm": float(sd), "dominant_conformer_confidence": confidence})
+                       "uncertainty_ppm": float(width), "confidence": confidence, "conformer_sd_ppm": float(sd)})
     warnings = ["The carbon model has no solvent input. Conformer weights use gas-phase MMFF94 energies."]
     if chose_enantiomer:
         warnings.append("One representative enantiomer was used for the single unspecified stereocenter.")
@@ -161,12 +171,21 @@ def _evaluate(data):
             "conformers_requested": data["conformers"], "conformers_converged": n_converged,
             "geometry": f"RDKit {rdBase.rdkitVersion} ETKDGv3, seed 50268; MMFF94; deduplicate at 0.20 A/0.10 kcal mol-1",
             "device": "cpu", "temperature_K": temperature_k,
+            "uncertainty_definition": "uncertainty_ppm is the 95% half-width (1.96 sigma) of the GPR prediction for the "
+                                      "dominant conformer; confidence uses the upstream half-width thresholds.",
             "ensemble": [{"conformer_id": cid, "relative_energy_kcal_mol": energy, "weight": weight}
                          for cid, energy, weight in ensemble],
             "shifts": shifts, "warnings": warnings}
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--worker"]:
+    def _one(smiles, request):
+        try:
+            return _evaluate({**request, "smiles": smiles})
+        except Exception as error:
+            return {"error": str(error)}
+
+    request = json.load(sys.stdin)
     with contextlib.redirect_stdout(sys.stderr):
-        output = _evaluate(json.load(sys.stdin))
+        output = {"results": [_one(smiles, request) for smiles in request.pop("molecules")]}
     print(json.dumps(output, ensure_ascii=True, allow_nan=False))

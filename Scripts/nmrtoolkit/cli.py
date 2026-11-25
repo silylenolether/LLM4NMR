@@ -167,12 +167,18 @@ def build_parser():
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--smiles", help="Isomeric SMILES for one molecule")
     source.add_argument("--structure", type=Path, help="A single-molecule .mol or .sdf file")
+    source.add_argument("--batch", type=Path,
+                        help="CSV of candidates (name, smiles or structure, optional layout); engines load once")
+    p.add_argument("--layout", type=Path, help="2D .mol/.sdf whose orientation the structure figure follows")
     p.add_argument("--engines", "--engine", nargs="+", choices=ENGINES, default=["csp5"],
                    help="Predictors to run in parallel (default: csp5)")
     p.add_argument("--solvent", default="cdcl3", help="Requested solvent (default: cdcl3)")
-    p.add_argument("--conformers", type=int, default=1, help="Requested starting conformers (default: 1)")
+    p.add_argument("--conformers", type=int, default=5, help="Requested starting conformers (default: 5)")
     p.add_argument("--temperature-k", type=float, help="Conformer weighting temperature for CSP5/CASCADE (default: 298.15 K)")
-    p.add_argument("--no-plot", action="store_true", help="Save machine-readable results without a stick plot")
+    p.add_argument("--no-plot", action="store_true",
+                   help="Save machine-readable results without the stick plot and labelled structure")
+    p.add_argument("--correlations", action="store_true",
+                   help="Also write predicted HSQC (1-bond) and HMBC (2-3-bond) H-C tables")
     for engine, (name, _) in ENGINES.items():
         p.add_argument(f"--{engine}-python", help=f"Python executable in the {name} inference environment")
     p.add_argument("--out", type=Path, required=True, help="New output directory")
@@ -215,10 +221,16 @@ def main(argv=None):
         elif args.command == "process":
             print(run_processing(args.recipe, args.out, args.run))
         elif args.command == "predict":
-            print(run_prediction(smiles=args.smiles, structure=args.structure, engines=args.engines,
-                                 solvent=args.solvent, conformers=args.conformers, temperature_k=args.temperature_k,
-                                 plot=not args.no_plot, output=args.out,
-                                 executables={engine: getattr(args, f"{engine}_python") for engine in args.engines}))
+            dest = run_prediction(smiles=args.smiles, structure=args.structure, batch=args.batch, engines=args.engines,
+                                  solvent=args.solvent, conformers=args.conformers, temperature_k=args.temperature_k,
+                                  plot=not args.no_plot, correlations=args.correlations, layout=args.layout,
+                                  output=args.out,
+                                  executables={engine: getattr(args, f"{engine}_python") for engine in args.engines})
+            if args.batch is None:
+                for name, state in read_json(dest / "run.json")["engines"].items():
+                    if state.get("status") == "skipped":
+                        print(f"nmr: {name} skipped: {state['reason']}", file=sys.stderr)
+            print(dest)
         elif args.command == "measure":
             print(run_measurement(args.spectrum, args.recipe, args.out))
         elif args.command == "correlate":
