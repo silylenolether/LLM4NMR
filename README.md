@@ -45,13 +45,13 @@ workstation. For example, this predicts ethyl acetate into one results folder.
 |---|---|---|
 | CSP5 | Solvent-aware ¹H and ¹³C shifts | [Rowlands et al., Digital Discovery](https://doi.org/10.1039/D6DD00524A) · [package](https://pypi.org/project/csp5/0.3.2/) |
 | CASCADE-2.0 | ¹³C shifts for neutral organic molecules | [Bhadauria et al., preprint](https://doi.org/10.26434/chemrxiv-2025-r8m9m) · [code and weights](https://github.com/asbhd/CASCADE-2.0) |
-| MagNET | ¹H/¹³C shifts on a geometry optimized by the AIMNet2 neural network | [Adams et al., preprint](https://doi.org/10.26434/chemrxiv.15005989/v1) · [code and weights](https://github.com/ekwan/MagNET) |
+| MagNET | ¹H/¹³C shifts Boltzmann-averaged over conformers relaxed with the AIMNet2 neural-network potential | [Adams et al., preprint](https://doi.org/10.26434/chemrxiv.15005989/v1) · [code and weights](https://github.com/ekwan/MagNET) |
 
 The small files in `Scripts/nmrtoolkit/` are adapters. Each calls the engine's
 own Python environment under `Scripts/shift_engines/local/<engine>/`. Setup installs dependencies
 and downloads existing model weights once. The agent then makes local predictions.
-`--conformers` controls starting geometries. For CSP5 and CASCADE, `--temperature-k`
-controls their population weights. Each run stores atom-indexed results, uncertainties
+`--conformers` controls starting geometries, and `--temperature-k` controls the
+conformer population weights of every engine. Each run stores atom-indexed results, uncertainties
 and diagnostics under `--out`, with a shift-labelled structure drawing; `--correlations` adds
 predicted HSQC/HMBC pair tables, and `--batch candidates.csv` predicts many structures with one model load. [Installation paths, engine controls and output fields](Docs/nmrtoolkit/SHIFT_PREDICTION.md)
 

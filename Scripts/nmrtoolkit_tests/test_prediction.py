@@ -123,6 +123,21 @@ def test_batch_loads_each_engine_once_and_isolates_bad_candidates(tmp_path, monk
     assert json.loads((dest / "methanol" / "run.json").read_text())["engines"]["csp5"]["error"] == "no geometry"
 
 
+def test_magnet_conformer_repeats_use_proper_superposition():
+    import numpy as np
+    from nmrtoolkit.predict_magnet import _distinct, _rmsd
+
+    rng = np.random.default_rng(0)
+    xyz = rng.normal(size=(12, 3))
+    rotation, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+    rotation *= np.sign(np.linalg.det(rotation))
+    assert _rmsd(xyz, xyz @ rotation.T + 3.0) == pytest.approx(0.0, abs=1e-9)
+    mirror = xyz * [-1, 1, 1]
+    assert _rmsd(xyz, mirror) > 0.2  # an enantiomeric arrangement is a different conformer
+    keys = list(range(12))
+    assert _distinct([(0.05, xyz + 0.01), (0.0, xyz), (0.0, mirror)], keys) == [1, 2]
+
+
 def test_structure_file_and_partial_engine_failure(tmp_path, monkeypatch, capsys):
     source = tmp_path / "carbon.mol"
     Chem.MolToMolFile(Chem.MolFromSmiles("C"), str(source))
@@ -143,7 +158,7 @@ def test_structure_file_and_partial_engine_failure(tmp_path, monkeypatch, capsys
     assert (dest / "cascade" / "prediction.json").is_file()
 
 
-def test_temperature_applies_only_to_ensemble_engines(tmp_path, monkeypatch):
+def test_temperature_reaches_every_ensemble_engine(tmp_path, monkeypatch):
     calls = {}
 
     def load_engine(name, package):
@@ -158,9 +173,7 @@ def test_temperature_applies_only_to_ensemble_engines(tmp_path, monkeypatch):
                  "--no-plot", "--out", str(dest)]) == 0
     assert calls[".predict_cascade"]["temperature_k"] == 310
     assert calls[".predict_cascade"]["conformers"] == 5
-    assert "temperature_k" not in calls[".predict_magnet"]
-    manifest = json.loads((dest / "run.json").read_text())
-    assert manifest["engines"]["magnet"]["warnings"]
+    assert calls[".predict_magnet"]["temperature_k"] == 310
     assert (dest / "positions.csv").is_file() and not (dest / "sticks.png").exists()
     invalid = tmp_path / "invalid"
     assert main(["predict", "--smiles", "C", "--temperature-k", "nan", "--out", str(invalid)]) == 2

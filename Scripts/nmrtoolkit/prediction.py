@@ -273,12 +273,10 @@ def _layout(item):
     return mol
 
 
-def _record(item, engine, result, seconds, batch_size, temperature_k):
+def _record(item, engine, result, seconds, batch_size):
     try:
         if "error" in result:
             raise RuntimeError(result["error"])
-        if temperature_k is not None and engine not in ("csp5", "cascade"):
-            result.setdefault("warnings", []).append(f"{engine} does not use the requested weighting temperature.")
         rows, centers = _positions(engine, result, item["molecule"])
         (item["dest"] / engine).mkdir(exist_ok=True)
         write_json(item["dest"] / engine / "prediction.json", result)
@@ -365,7 +363,7 @@ def run_prediction(*, smiles=None, structure=None, batch=None, engines=("csp5",)
 
     def run(engine, members):
         start = monotonic()
-        options = {"temperature_k": temperature_k} if temperature_k is not None and engine in ("csp5", "cascade") else {}
+        options = {"temperature_k": temperature_k} if temperature_k is not None else {}
         adapter = import_module(f".predict_{engine}", __package__)
         results = adapter.predict([item["info"]["smiles"] for item in members], solvent=solvent_norm,
                                   conformers=conformers, workdir=workers / engine,
@@ -385,7 +383,7 @@ def run_prediction(*, smiles=None, structure=None, batch=None, engines=("csp5",)
             except Exception as exc:
                 results, seconds = [{"error": str(exc)}] * len(members), None
             for item, result in zip(members, results):
-                _record(item, engine, result, seconds, len(members), temperature_k)
+                _record(item, engine, result, seconds, len(members))
     for item in prepared:
         _write_outputs(item, engines, plot, correlations)
     if batch is None:

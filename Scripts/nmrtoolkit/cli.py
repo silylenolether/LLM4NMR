@@ -174,7 +174,7 @@ def build_parser():
                    help="Predictors to run in parallel (default: csp5)")
     p.add_argument("--solvent", default="cdcl3", help="Requested solvent (default: cdcl3)")
     p.add_argument("--conformers", type=int, default=5, help="Requested starting conformers (default: 5)")
-    p.add_argument("--temperature-k", type=float, help="Conformer weighting temperature for CSP5/CASCADE (default: 298.15 K)")
+    p.add_argument("--temperature-k", type=float, help="Conformer Boltzmann-weighting temperature for all engines (default: 298.15 K)")
     p.add_argument("--no-plot", action="store_true",
                    help="Save machine-readable results without the stick plot and labelled structure")
     p.add_argument("--correlations", action="store_true",
