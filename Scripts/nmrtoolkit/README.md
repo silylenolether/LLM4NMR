@@ -251,6 +251,9 @@ Lower-level helpers for reaction scripts: `reading.parse_jdf` (raw bytes and
 nmrglue header), `cosy.find_reference_peak`, `measurements.integrate_region`,
 `measurements.flank_baseline`, `measurements.included_segments` and
 `measurements.fit_lineshape` (one `fits` entry of a measurement recipe).
+For the JEOL `sat_recovery.jxp` series, `relaxation.read_saturation_recovery(path)`
+returns the complex FID rows, their recovery delays in seconds, and the acquisition parameters;
+Fourier-transform each row along the proton axis on a common intensity scale.
 
 ## Importing other processed data
 
