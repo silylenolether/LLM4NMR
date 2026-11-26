@@ -1,30 +1,29 @@
 # Predict NMR shifts from a structure
 
-The agent supplies one isomeric SMILES string or a single-molecule MOL/SDF file. MOL/SDF inputs are standardized through isomeric SMILES into `structure.sdf`, re-indexing atoms from zero (including explicit H) and regenerating 3D geometries. Preserve the proposed formal charge and specify every stereocenter and *E/Z* alkene geometry explicitly whenever two or more stereogenic elements or any *E/Z* double bond exist (predict candidate isomers separately); a single unassigned tetrahedral center uses one representative enantiomer.
+Supply one isomeric SMILES string, a single-molecule `.mol`/`.sdf` file, or `--batch candidates.csv`. Inputs are standardized through canonical isomeric SMILES into `structure.sdf`, which stores 2D depiction coordinates with explicit H indexed from zero; each engine embeds its own 3D conformers from the canonical SMILES. Preserve formal charges and specify every stereocenter and *E/Z* double bond when diastereomers exist (predict isomers separately); single unassigned stereocenters and symmetric cages resolve automatically.
 
 ```powershell
-.\.venv\Scripts\python.exe -m nmrtoolkit predict --smiles 'CCOC(=O)C' --engines csp5 cascade magnet --solvent cdcl3 --conformers 5 --temperature-k 298.15 --correlations --no-plot --out .\Analysis\CL-XXX\predictions\ethyl-acetate
+.\.venv\Scripts\python.exe -m nmrtoolkit predict --smiles 'CCOC(=O)C' --engine csp5 --solvent cdcl3 --correlations --out .\Analysis\CL-XXX\predictions\ethyl-acetate-csp5
 ```
 
-## Agent controls
+## Workflow and controls
 
-All three adapters select CPU inference. On this Windows checkout CSP5, CASCADE-2.0 and MagNET have run with real weights. The machine-learning models perform the forward calculations locally. Common solvent spellings (`cdcl3`/`chcl3`/`chloroform`, `meod`/`cd3od`, `dcm`/`cd2cl2`, `mecn`/`cd3cn`, `dmso`/`dmso-d6`, `thf`/`thf-d8`, `h2o`/`d2o`, `dmf`/`dmf-d7`) are normalized automatically. When multiple engines are requested, any engine outside its element, charge, or solvent scope is marked `skipped` in `run.json` while eligible engines still run.
+- **Submit one engine per call (`--engine csp5`, `cascade`, or `magnet`, default `csp5`).** Each engine runs in its own isolated Python environment, so combining engines shares no model-loading work and blocks fast outputs behind slower ones. Run `csp5` first and submit `cascade` in a separate call when an independent ¹³C check is useful, inspecting `csp5` results while `cascade` runs.
+- **Skip `magnet` in the general workflow unless specifically required.** MagNET weights conformers by gas-phase AIMNet2 energies without solvent-included conformer relaxation/weighting (which can over-weight folded gas-phase conformers in flexible polar molecules) and costs ~30–40 s per retained conformer on CPU. Reserve it for targeted checks on rigid neutral H/C/N/O/F/Cl/S candidates.
+- **Evaluate `--conformers` (default 10) per species.** Choose a count suited to the candidate: 1–3 for rigid rings/aromatics, 10 for typical intermediates, and 20+ for flexible chains, macrocycles, or multi-rotor arms where conformational sampling affects Boltzmann populations (`--temperature-k`, default 298.15 K).
+- **Batch candidates (`--batch candidates.csv`).** Columns: `name` and `smiles` or `structure` (optional `layout`; paths relative to the CSV). The selected engine loads its interpreter and weights once across the batch, writing `<out>/<name>/` per candidate and `<out>/batch.json`. Out-of-scope candidates are marked `skipped` without stopping eligible ones; worker failures log to `<out>/_workers/<engine>/error.log` (`<out>/error.log` for single runs).
 
-| Engine | `--conformers` (toolkit default 5) | `--temperature-k` | Scope and behavior |
-|---|---|---|---|
-| `csp5` | Requests that many starting geometries from CSP5. | Reweights retained conformers, default 298.15 K. | Closed-shell neutral or charged H/C/N/O/F/Si/P/S/Cl/Br/I structures. Returns both ¹H and ¹³C when present. Reports `solvent_key` (supports `mixed` for `a/b` pairs) and warns when using the generic condition. Seed 42. |
-| `cascade` | Embeds, minimizes and deduplicates MMFF94 geometries. Averages carbon shifts over the retained ensemble. | Reweights retained conformers, default 298.15 K. | ¹³C for net-neutral H/C/N/O/F/Si/P/S/Cl/Br/I organics with at least one C. Solvent is recorded as requested; uses gas-phase MMFF94 conformer energies and has no solvent input. Seed 50268. |
-| `magnet` | Embeds that many RDKit geometries, MMFF94-minimizes them, and relaxes the distinct minima within 5 kcal/mol with the AIMNet2 neural-network potential (no DFT). Geometries whose connectivity or specified stereo changes are dropped. Distinct relaxed minima within 2 kcal/mol go to MagNET, so `--conformers` caps the MagNET work. | Boltzmann weights from gas-phase AIMNet2 energies, default 298.15 K. | Net-neutral H/C/N/O/F/Cl/S structures only (no Si, P, Br, or I). MagNET-Zero/PCM gives ¹H/¹³C shifts for 12 calibrated solvents (`cdcl3`, `cd2cl2`, `c6d6`, `cd3cn`, `cd3od`, `d2o`, `acetone-d6`, `dmso-d6`, `thf-d8`, `toluene-d8`, `chlorobenzene-d5`, `trifluoroethanol-d3`). `prediction.json` lists each conformer's relative energy and weight and gives `conformer_sd_ppm` per atom. A small ensemble still leaves symmetry-equivalent atoms slightly unequal, and gas-phase weights can favour one folded conformer of a flexible chain (88% in the CL-000 ketal dimer, leaving its OCH₂ pair split 3.62/2.97); average such sites as described below. Seed 42. |
+Common solvent aliases (`cdcl3`/`chcl3`/`chloroform`, `meod`/`cd3od`, `dcm`/`cd2cl2`, `mecn`/`cd3cn`, `dmso`/`dmso-d6`, `thf`/`thf-d8`, `h2o`/`d2o`, `dmf`/`dmf-d7`) normalize automatically.
 
-**Wall time and choosing `--conformers`:** On CPU at `--conformers 5` for a typical 20–35-atom molecule, expect roughly 5–10 s for `csp5` and 20–25 s for `cascade`. For `magnet`, AIMNet2 relaxation takes 0.5–6 s per conformer, but MagNET's multi-pass shielding takes 30–40 s per conformer that falls inside the 2 kcal/mol window, so a candidate needs about 0.5–3 min. Use 1–3 conformers for rigid rings, the default 5 for ordinary intermediates, and 10–20 for flexible chains such as open hydroxyketones, β-diketones, or TBS-protected arms; the MagNET cost grows with the conformers that survive the window. Screen broader candidate sets with `csp5` (and `cascade` when indirect ¹³C comparison matters), then run `magnet` selectively on top neutral H/C/N/O/F/Cl/S candidates.
+| Engine | Conformer handling (`--conformers`, default 10) | Scope and behavior |
+|---|---|---|
+| `csp5` | Up to *N* ETKDGv3 starts (no pre-minimization RMS pruning so polar-H rotamers survive), converged in MMFF94/UFF (`maxIters=2000`), deduplicated at 0.20 Å / 0.10 kcal/mol, and Boltzmann-weighted within 8 kcal/mol of the minimum (`csp5.predict_mols`). ~3–6 s/molecule (~1.5 s batched). | Closed-shell neutral or charged H/C/N/O/F/Si/P/S/Cl/Br/I structures; MMFF94 with UFF fallback. Predicts ¹H and ¹³C. Supports `a/b` mixed solvents (`solvent_key`) and warns when falling back to generic solvent. Seed 42. |
+| `cascade` | ETKDGv3 + MMFF94 (`maxIters=1000`), deduplicated at 0.20 Å / 0.10 kcal/mol, Boltzmann-weighted. ~20–25 s/molecule (~8 s batched). | ¹³C only for net-neutral H/C/N/O/F/Si/P/S/Cl/Br/I structures with MMFF94 parameters and ≥1 C. Gas-phase MMFF94 energies; no solvent model. Seed 50268. |
+| `magnet` | MMFF94 minima within 5 kcal/mol relaxed with AIMNet2 (ASE BFGS, ≤250 steps to 0.015 eV/Å; connectivity/stereo changes dropped); distinct minima within 2 kcal/mol run through MagNET (~30–40 s per retained conformer; ±0.02 ppm edge-frame variance). | Optional check for net-neutral H/C/N/O/F/Cl/S structures with MMFF94 parameters in 12 calibrated solvents (`cdcl3`, `cd2cl2`, `c6d6`, `cd3cn`, `cd3od`, `d2o`, `acetone-d6`, `dmso-d6`, `thf-d8`, `toluene-d8`, `chlorobenzene-d5`, `trifluoroethanol-d3`). Gas-phase AIMNet2 weights. Seed 42. |
 
-**Several candidates:** `--batch candidates.csv` (columns `name` and `smiles` or `structure`, optional `layout`; relative paths resolve from the CSV folder) runs each engine's interpreter once for the whole list, so libraries and weights load once. Each candidate gets `<out>/<name>/` with the same files as a single run, and `<out>/batch.json` summarizes status per candidate and engine. An invalid or out-of-scope candidate is recorded there without stopping the others. Four candidates through all three engines took about 2 min on this workstation (CSP5 ~2.4 s and CASCADE ~8 s per molecule in a batch, versus ~5 s and ~14 s alone; MagNET's per-conformer shielding cost is unchanged by batching). CSP5 and CASCADE give identical values in batch and single runs. MagNET's passes use random edge frames, so repeat runs differ by up to about 0.02 ppm.
+## Setup (once per checkout)
 
-Temperature affects only ensemble populations. When a single conformer survives, the predicted shifts are unchanged by its weighting temperature. Seeds, nuclei, device and model weights are fixed in these adapters. The command also accepts `--structure candidate.sdf`, `--out`, and an optional `--<engine>-python` pointing to a prepared interpreter.
-
-## Where the engines live
-
-The project Python runs the small adapters in `Scripts/nmrtoolkit/`. Each adapter launches another Python interpreter that has the dependencies and trained model for that engine. On a fresh checkout, first install the standard toolkit with RDKit (`-Reports` in the Windows setup), then run these commands once with `uv` on PATH.
+Install the main toolkit with RDKit (`.\Scripts\setup_nmr.ps1 -Python python -Reports`), then install the needed engine environments under `Scripts/shift_engines/local/` (with `uv` on PATH):
 
 ```powershell
 .\.venv\Scripts\python.exe .\Scripts\shift_engines\setup_csp5.py
@@ -32,38 +31,30 @@ The project Python runs the small adapters in `Scripts/nmrtoolkit/`. Each adapte
 .\.venv\Scripts\python.exe .\Scripts\shift_engines\setup_magnet.py
 ```
 
-All paths in this table are relative to `Scripts/shift_engines/local/`, the Git-ignored folder for predictor installations and setup caches (`cache/`).
-
-| Engine | Installation location | What setup installs |
+| Engine | Local path (`Scripts/shift_engines/local/`) | Installed runtime |
 |---|---|---|
-| CSP5 0.3.2 | `csp5/csp5-0.3.2/src/csp5/`, weights in `models/` | Original Python prediction source and bundled weights from the verified PyPI archive, plus CPU PyTorch. Linux and macOS wheels are available upstream. |
-| CASCADE-2.0 | `cascade/share/cascade2/` | Pinned upstream network, preprocessor and trained carbon weights plus TensorFlow. Its Python 3.10 runtime is in `runtimes/cascade/python/`. |
-| MagNET 0.2.1 | `magnet/Lib/site-packages/magnet/`, weights in `magnet/share/magnet/` | Published `magnet-nmr` package, six MagNET shift checkpoints, the AIMNet2 geometry model and CPU dependencies. AIMNet2 predicts forces using a neural network. |
+| CSP5 0.3.2 | `csp5/` (`csp5-0.3.2/src/csp5/`) | Verified PyPI source/weights + CPU PyTorch (Python 3.12). |
+| CASCADE-2.0 | `cascade/share/cascade2/`, `runtimes/cascade/` | Pinned Exp22K-FF-GPR graph model/weights + TensorFlow (Python 3.10). |
+| MagNET 0.2.1 | `magnet/`, `magnet/share/magnet/` | `magnet-nmr`, six Zero/PCM checkpoints, AIMNet2 weight + CPU PyTorch (Python 3.12). |
 
-## Files the agent reads
+## Outputs, equivalence averaging, and figures
 
-Use a fresh `--out` directory for each run. Start with `run.json` for status, elapsed time and warnings. Read `shifts.csv` for per-atom predictions and `positions.csv` for display centers, with H on each rapidly rotating methyl group averaged. The optional `sticks.png` shows positions with equal-height marks. `structure_shifts.png` draws the structure once per engine, each heavy atom labelled δH over (δC) (CH₃ averaged, two different H as `a/b`, OH/NH on the heteroatom). Use `--no-plot` to omit both images.
+Use a fresh `--out` directory per call:
+- `run.json` and `<engine>/prediction.json`: status, warnings, `ensemble` (`conformer_id`, `relative_energy_kcal_mol`, `weight`), and per-atom `conformer_shifts_ppm`.
+- `shifts.csv` and `positions.csv`: per-atom shifts (`atom_index` matching `structure.sdf`), `conformer_sd_ppm`, `uncertainty_ppm`, and `confidence`. `positions.csv` averages only protons on the same CH₃/CH₄ carbon.
+- `structure_shifts.png` (omit with `--no-plot`): 2D structure labelled `δH` over `(δC)` via `nmrtoolkit.structure_figure.draw_shift_structures` (CH₃ averaged, distinct H joined high-to-low as `2.71/2.69`, OH/NH on the heteroatom).
+- `hsqc.csv` and `hmbc.csv` (with `--correlations`): shortest-path 1-bond and 2–3-bond H–C contacts (`bonds`, `c_type`). ¹³C-only engines (`cascade`) emit one blank-¹H row per attached heavy atom (CH₂/NH₂ grouped) rather than duplicate per-proton rows.
 
-The drawing comes from `nmrtoolkit.structure_figure.draw_shift_structures`, which depends only on the structure (canonical atom order, CoordGen layout), so one compound gives the same orientation whatever SMILES was typed. Report figures with measured shifts should call the same function with an `Chem.AddHs(Chem.MolFromSmiles(smiles))` molecule and `{atom_index: ppm}` panels, so measured and predicted panels match. To follow an existing figure's orientation instead, pass `--layout file.mol` (or a 2D `--structure` MOL/SDF); a mismatched layout falls back to the default with a warning.
+**Manually check equivalent-site averaging for every species.** Because the toolkit averages only CH₃/CH₄ protons, symmetry-equivalent carbons and non-methyl protons (such as *t*-Bu methyls, −SiMe₂−, (TBS)₂O, symmetric rings/chains, and freely rotating phenyl *ortho*/*meta* pairs) appear with slightly unequal per-atom shifts across a finite conformer ensemble. Before comparing with measured spectra or plotting summary figures:
+- Manually identify and average homotopic/enantiotopic sites and rapidly exchanging groups for each candidate; `Chem.CanonicalRankAtoms(mol, breakTies=False)` on the `structure.sdf` molecule can be used as a topological symmetry reference, supplemented by chemical judgment for dynamic exchange.
+- Keep diastereotopic sites (CH₂ or isopropyl groups near stereocenters, ring *cis*/*trans* faces, =CH₂) and slow-exchange sites (hindered amide N-substituents such as DMF, rotamers) separate. Note that per-index ensemble averaging can partially blend diastereotopic CH₂ or exchanging rotamer pairs toward their mean when atom indices swap spatial roles across conformers; check `conformer_sd_ppm` and `conformer_shifts_ppm` in `prediction.json` when pair splitting is diagnostic.
 
-Every predicted shift is tied to an atom index in `structure.sdf`. The tool does not read spectra, so matching predicted atoms to measured peaks is the agent's step.
-
-**Equivalent atoms are the agent's job.** The tool averages only the H on each CH₃/CH₄ and otherwise reports every atom separately (the HSQC/HMBC tables and the structure drawing follow the same rule). Before comparing with a spectrum, decide which atoms give one signal and average their predicted shifts yourself:
-- average homotopic and enantiotopic atoms (symmetry-related ring CH, the two ortho or meta H of a freely rotating aryl, both CH₂ H in an achiral environment, chair-flipping ring H);
-- keep diastereotopic atoms separate (CH₂ H or isopropyl methyls in a molecule with a stereocentre, ring H cis or trans to a substituent, alkene =CH₂) and slow-exchange sites separate (amide N-substituents such as DMF's two N-methyls, rotamers, atropisomers).
-
-Conformer ensembles average each atom index over conformers, but each embedding places a diastereotopic pair independently, so one index sits pro-*R* in some conformers and pro-*S* in others. Predicted splittings within diastereotopic pairs are therefore blended toward the pair mean and smaller than in reality; use the pair's mean with more confidence than its split. Both CSV files carry `uncertainty_ppm` and `confidence` when the engine provides them:
+**Shared report figures (`draw_shift_structures`).** Load `structure.sdf` with `Chem.SDMolSupplier(..., removeHs=False)` rather than reparsing the input SMILES so measured and predicted panels share exact atom indices and canonical CoordGen orientation. `shift_labels` and `draw_shift_structures` accept floats or strings such as `"3.85?"` and `"104.0?"` for inline tentative markers, and support Unicode subscripts (CDCl₃, (TBS)₂O) in panel titles. Optional `--layout file.mol` (or batch `layout` column) aligns the drawing to a full-graph 2D template.
 
 | Engine | `uncertainty_ppm` | `confidence` |
 |---|---|---|
-| `csp5` | 1.96 × the Gaussian-equivalent SD of the calibrated CSP5q quantile model (adds about 0.5 s). Its quantiles have long, mostly upper tails, so `prediction.json` also gives `interval_95_ppm` (2.5–97.5%), which is wider and asymmetric. | — |
-| `cascade` | 95% half-width (1.96σ) of the GPR prediction for the dominant conformer. Conformer spread is in `prediction.json` as `conformer_sd_ppm`. | `high`/`moderate`/`low` from the upstream half-width thresholds. |
+| `csp5` | 1.96 × `shift_std_ppm` from `CSP5q`, a Gaussian-equivalent core half-width; calibrated asymmetric 2.5–97.5% bounds are in `prediction.json` as `interval_95_ppm`. | — |
+| `cascade` | Dominant-conformer GPR 1.96σ half-width (`conformer_sd_ppm` gives ensemble spread separately). | `high` / `moderate` / `low` (`low` is common even on ordinary aliphatics). |
 | `magnet` | — | — |
 
-Both `uncertainty_ppm` columns use the same 95% (1.96σ) convention. Grouped positions keep the widest uncertainty and lowest confidence of their members. Treat disagreement between engines as a further uncertainty signal.
-
-`--correlations` adds `hsqc.csv` (one-bond H–C pairs) and `hmbc.csv` (two- and three-bond pairs, `bonds` column) for each engine that predicts ¹³C, built from bond-graph distances. Each row gives the H atoms (methyl H grouped), their attachment (`h_attached_to`, which flags OH/NH), the carbon atom and `c_type` (C/CH/CH₂/CH₃; CH₂ carries the opposite edited-HSQC phase), shifts and uncertainties. CASCADE rows have no ¹H shift. Each CH₂ gives one HSQC row per H. `run.json` records the row counts under `correlation_rows`, and a table with no pairs is not written. HMBC rows list every two- and three-bond path; real intensities vary with *J*, and four-bond or W-coupling peaks are absent from the table.
-
-Use a predicted match as supporting evidence alongside measured couplings and 2D correlations. Predicted OH/NH shifts depend on concentration, water and hydrogen bonding. Predict tautomers and protonation states (for example lactam/lactim or NH positions) as separate candidates.
-
-Each successful engine writes one `<engine>/prediction.json`. MagNET coordinates are in its JSON in ångströms. Engine scratch files are temporary. A failed worker records its diagnostic in its own subfolder, and completed sibling results remain available. Setup downloads and reusable model weights are kept separately from prediction results. [Method papers and repositories](../../README.md#predict-shifts-from-a-proposed-structure)
+Treat inter-engine differences and conformer spread alongside measured couplings and 2D correlations; predict exchangeable tautomers or protonation states as separate candidates. [Method references](../../README.md#predict-shifts-from-a-proposed-structure)

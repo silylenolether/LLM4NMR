@@ -68,7 +68,7 @@ repeats >1 day apart. Choose an appropriate common area-based scale. -->
 
 ## 3. Assignments and structural evidence
 
-[Insert RDKit 2D structures with matching group/atom labels, actual peak shifts, and evidence. Show tentative unknown peak-to-atom assignments on the drawing itself and mark them tentative. Draw supported fragments where a full structure is unavailable.]
+[Insert RDKit 2D structures with matching group/atom labels, actual peak shifts, and evidence (`nmrtoolkit.structure_figure.draw_shift_structures`, loading `structure.sdf` with `removeHs=False` so measured and predicted panels share atom indices and layout). Show tentative peak-to-atom assignments on the drawing with `?` (e.g. `"3.85?"`). Draw supported fragments where a full structure is unavailable.]
 
 | Species / group | δH, multiplicity, J / Hz | δC | Observed / expected H or marker amounts | Evidence / reference |
 |---|---|---|---|---|

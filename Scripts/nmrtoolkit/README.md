@@ -4,7 +4,8 @@ Small independent Python tools for JEOL proton FIDs, magnitude COSY/HMBC,
 multiplicity-edited HSQC, measurements, figures, and an interactive spectrum viewer.
 
 Use [forward prediction](../../Docs/nmrtoolkit/SHIFT_PREDICTION.md) to generate
-¹H/¹³C shifts and a stick plot for a proposed structure from SMILES or MOL/SDF.
+¹H/¹³C shifts and a shift-labelled 2D structure (`nmrtoolkit.structure_figure.draw_shift_structures`)
+for a proposed structure from SMILES or MOL/SDF.
 
 For signed HSQC, add a `phase` block to the processing recipe and calibrate the
 sign against known peaks. See the [processing guide](../../Docs/nmrtoolkit/HSQC_PROCESSING.md)
