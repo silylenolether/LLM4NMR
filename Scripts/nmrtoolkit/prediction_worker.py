@@ -24,8 +24,23 @@ def run_worker(engine, script, request, workdir, executable=None):
                                       "TMP": scratch, "TEMP": scratch, "TMPDIR": scratch,
                                       "TORCH_HOME": scratch, "MPLCONFIGDIR": scratch})
     if process.returncode:
-        diagnostic = process.stderr.strip() or f"Worker exited with status {process.returncode}"
-        (directory / "error.log").write_text(diagnostic + "\n", encoding="utf-8")
-        summary = diagnostic.splitlines()[-1].rstrip(".")
+        parts = [f"Worker exited with status {process.returncode}"]
+        if process.stderr.strip():
+            parts.append(process.stderr.strip())
+        if process.stdout.strip():
+            parts.append("stdout:\n" + process.stdout.strip()[-2000:])
+        (directory / "error.log").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+        lines = [ln.strip() for ln in process.stderr.splitlines()
+                 if ln.strip() and not ln.lstrip().startswith(("@", "Warning:", "UserWarning:", "FutureWarning:"))
+                 and "Warning:" not in ln]
+        summary = (lines[-1] if lines else parts[0]).rstrip(".")
+        if f"status {process.returncode}" not in summary:
+            summary = f"{summary} (exit {process.returncode})"
         raise RuntimeError(f"{summary}. See {directory / 'error.log'}")
-    return json.loads(process.stdout)
+    try:
+        return json.loads(process.stdout)
+    except json.JSONDecodeError as exc:
+        log = "\n\n".join(p for p in [f"JSONDecodeError: {exc}", process.stderr.strip(),
+                                      "stdout:\n" + process.stdout.strip()[-2000:]] if p)
+        (directory / "error.log").write_text(log + "\n", encoding="utf-8")
+        raise RuntimeError(f"Worker returned invalid JSON ({exc}). See {directory / 'error.log'}") from exc

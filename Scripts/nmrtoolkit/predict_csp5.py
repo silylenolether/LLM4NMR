@@ -2,18 +2,17 @@
 
 import json
 import math
-from pathlib import Path
 import sys
 
 
-def predict(molecules: list[str], *, solvent: str, conformers: int, workdir: Path,
-            executable: str | None = None, temperature_k: float = 298.15) -> list[dict]:
-    """One result per SMILES (ppm per atom, zero-based explicit-H input order), or {"error": ...}."""
-    if conformers < 1:
-        raise ValueError("Choose at least one conformer.")
-    from .prediction_worker import run_worker
-    request = {"molecules": molecules, "solvent": solvent, "conformers": conformers, "temperature_k": temperature_k}
-    return run_worker("csp5", __file__, request, workdir, executable)["results"]
+NAME = "CSP5"
+ELEMENTS = {"H", "C", "N", "O", "F", "Si", "P", "S", "Cl", "Br", "I"}
+NUCLEI = (1, 6)
+NEUTRAL_ONLY = False
+REQUIRES_MMFF = False
+SOLVENTS = None
+ENERGY_WINDOW_KCAL = 8.0
+R_KCAL = 0.00198720426
 
 
 def _mapped_structure(mol):
@@ -25,96 +24,170 @@ def _mapped_structure(mol):
     return Chem.MolToSmiles(copy)
 
 
-def _checked_rows(result, nucleus, atoms, mapped):
-    """Prediction rows after the molecule, atom-numbering and completeness checks."""
-    if result.failures or len(result.molecule_records) != 1:
-        raise RuntimeError(f"{nucleus}: {result.failures or 'no molecule record'}")
-    if _mapped_structure(result.molecule_records[0].mol) != mapped:
+def _stereo_preserved(reference, mol, conf_id):
+    from rdkit import Chem
+
+    probe = Chem.Mol(mol, confId=int(conf_id))
+    Chem.AssignStereochemistryFrom3D(probe)
+    if any(a.GetChiralTag() not in (Chem.ChiralType.CHI_UNSPECIFIED, probe.GetAtomWithIdx(a.GetIdx()).GetChiralTag())
+           for a in reference.GetAtoms()):
+        return False
+    if any(b.GetStereo() in (Chem.BondStereo.STEREOE, Chem.BondStereo.STEREOZ)
+           and probe.GetBondWithIdx(b.GetIdx()).GetStereo() != b.GetStereo() for b in reference.GetBonds()):
+        return False
+    return True
+
+
+def _conformers(smiles, count, temperature_k):
+    """Embed polar-H-unpruned starts, require 2000-step MMFF94/UFF convergence, and deduplicate minima."""
+    from rdkit import Chem
+    from rdkit.Chem import AllChem, rdMolAlign
+    import numpy as np
+
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None or mol.GetNumAtoms() == 0:
+        raise ValueError("RDKit could not read the input SMILES.")
+    mol = Chem.AddHs(mol)
+    reference = Chem.Mol(mol)
+    params = AllChem.ETKDGv3()
+    if hasattr(params, "timeout"):
+        params.timeout = 5
+    ids = []
+    for attempt in range(5):
+        mol.RemoveAllConformers()
+        params.randomSeed = 42 + attempt
+        params.useRandomCoords = attempt > 0
+        ids = [int(cid) for cid in AllChem.EmbedMultipleConfs(mol, numConfs=count, params=params) if cid >= 0]
+        if ids:
+            break
+    if not ids:
+        raise ValueError("3D embedding yielded no conformers.")
+    if AllChem.MMFFHasAllMoleculeParams(mol):
+        method = "MMFF94"
+        optimized = AllChem.MMFFOptimizeMoleculeConfs(mol, numThreads=1, maxIters=2000, mmffVariant="MMFF94")
+    elif AllChem.UFFHasAllMoleculeParams(mol):
+        method = "UFF"
+        optimized = AllChem.UFFOptimizeMoleculeConfs(mol, numThreads=1, maxIters=2000)
+    else:
+        raise ValueError("Neither MMFF94 nor UFF force-field parameters are available for this structure.")
+    converged = sorted((float(e), cid) for cid, (status, e) in zip(ids, optimized)
+                       if status == 0 and math.isfinite(e) and _stereo_preserved(reference, mol, cid))
+    if not converged:
+        raise ValueError(f"{method} optimization did not converge within 2000 iterations for any stereo-valid conformer.")
+    min_energy = converged[0][0]
+    mapped = [(a.GetIdx(), a.GetIdx()) for a in mol.GetAtoms()
+              if a.GetAtomicNum() != 1 or a.GetNeighbors()[0].GetAtomicNum() != 6]
+    kept = []
+    for energy, cid in converged:
+        if energy - min_energy > ENERGY_WINDOW_KCAL:
+            continue
+        duplicate = any(energy - old_energy <= 0.10
+                        and rdMolAlign.GetAlignmentTransform(mol, mol, cid, old_id, mapped)[0] <= 0.20
+                        for old_energy, old_id in kept)
+        if not duplicate:
+            kept.append((energy, cid))
+    relative = np.array([energy - kept[0][0] for energy, _ in kept], dtype=float)
+    weights = np.exp(-relative / (R_KCAL * temperature_k))
+    weights /= weights.sum()
+    ensemble = [{"conformer_id": cid, "relative_energy_kcal_mol": float(delta), "weight": float(w)}
+                for (_, cid), delta, w in zip(kept, relative, weights)]
+    return mol, [Chem.Mol(mol, confId=cid) for _, cid in kept], weights, ensemble, len(converged), method
+
+
+def _checked_matrix(result, nucleus, atoms, mapped, n_conf, columns=("shift_ppm",)):
+    import numpy as np
+
+    if result.failures or len(result.molecule_records) != n_conf:
+        raise RuntimeError(f"{nucleus}: {result.failures or 'incomplete conformer records'}")
+    if any(_mapped_structure(rec.mol) != mapped for rec in result.molecule_records):
         raise ValueError(f"CSP5 atom numbering differs from the input for {nucleus}.")
-    rows = result.predictions
-    if len(rows) != len(atoms) or set(rows["atom_index"]) != atoms:
-        raise ValueError(f"CSP5 returned incomplete or duplicate {nucleus} atom assignments.")
-    return rows
+    df = result.predictions
+    matrices = {}
+    for col in columns:
+        piv = df.pivot(index="atom_index", columns="molecule_id", values=col)
+        if set(piv.index) != atoms or list(piv.columns) != list(range(n_conf)):
+            raise ValueError(f"CSP5 returned incomplete or duplicate {nucleus} atom assignments.")
+        arr = piv.to_numpy(dtype=float)
+        if not np.isfinite(arr).all():
+            raise ValueError(f"Missing or nonfinite per-conformer CSP5 {col}.")
+        matrices[col] = (piv.index.to_list(), arr)
+    return matrices
 
 
 def _run_in_engine(smiles, solvent, conformers, temperature_k=298.15):
     import csp5
+    import numpy as np
     import torch
-    from rdkit import Chem, rdBase
+    from rdkit import rdBase
 
-    # Small spectra have little parallel work per layer.
     torch.set_num_threads(min(4, torch.get_num_threads()))
-    molecule = Chem.MolFromSmiles(smiles)
-    if molecule is None:
-        raise ValueError("RDKit could not read the input SMILES.")
-    molecule = Chem.AddHs(molecule)
-    allowed = {"H", "C", "N", "O", "F", "Si", "P", "S", "Cl", "Br", "I"}
-    unknown = {a.GetSymbol() for a in molecule.GetAtoms()} - allowed
-    if unknown:
-        raise ValueError("Elements outside the CSP5 model vocabulary: " + ", ".join(sorted(unknown)))
+    molecule, conf_mols, weights, ensemble, n_converged, energy_method = _conformers(smiles, conformers, temperature_k)
     mapped = _mapped_structure(molecule)
+    n_conf = len(conf_mols)
+    smiles_batch = [smiles] * n_conf
     shifts, models, quantile_models, states, warnings = [], {}, {}, {}, []
-    if any(a.GetIsotope() for a in molecule.GetAtoms()):
-        warnings.append("Explicit isotope labels are present. The shift model has no isotope-effect term.")
+    if n_converged < conformers:
+        warnings.append(f"{n_converged} of {conformers} requested embeddings converged in {energy_method}.")
     solvent_key = None
-    options = dict(solvent=solvent, device="cpu", num_conformers=conformers,
-                   boltzmann_temperature_k=temperature_k, random_seed=42, num_workers=1)
     for nucleus, atomic_num in [("1H", 1), ("13C", 6)]:
         atoms = {a.GetIdx() for a in molecule.GetAtoms() if a.GetAtomicNum() == atomic_num}
         if not atoms:
             continue
-        result = csp5.predict_smiles(smiles, nucleus=nucleus, **options)
-        rows = _checked_rows(result, nucleus, atoms, mapped)
-        # Interval from the calibrated quantile model on the same seeded conformer ensemble.
+        result = csp5.predict_mols(conf_mols, smiles=smiles_batch, nucleus=nucleus, solvent=solvent, device="cpu")
+        atom_order, values = _checked_matrix(result, nucleus, atoms, mapped, n_conf)["shift_ppm"]
+        means = values @ weights
+        spreads = np.sqrt(np.maximum(((values - means[:, None]) ** 2) @ weights, 0.0))
         try:
-            quantiles = csp5.predict_smiles(smiles, nucleus=nucleus, model_name=f"CSP5q-{nucleus}", **options)
-            q = _checked_rows(quantiles, nucleus, atoms, mapped).set_index("atom_index")
-            ensemble = [r.metadata for r in result.conformer_mol_records]
-            if [r.metadata for r in quantiles.conformer_mol_records] != ensemble:
-                raise ValueError("it used a different conformer ensemble")
-            # 1.96 x upstream's Gaussian-equivalent SD, matching CASCADE's definition. The
-            # calibrated quantiles have long tails, so the 2.5-97.5% interval is kept separately.
-            half_width = {int(i): 1.96 * float(s) for i, s in q["shift_std_ppm"].items()}
-            tails = {int(i): [float((r.shift_q02_ppm + r.shift_q03_ppm) / 2), float((r.shift_q97_ppm + r.shift_q98_ppm) / 2)]
-                     for i, r in q.iterrows()}
-            if not all(math.isfinite(w) and w > 0 for w in half_width.values()):
+            quantiles = csp5.predict_mols(conf_mols, smiles=smiles_batch, nucleus=nucleus,
+                                          model_name=f"CSP5q-{nucleus}", solvent=solvent, device="cpu")
+            qmat = _checked_matrix(quantiles, nucleus, atoms, mapped, n_conf,
+                                   columns=("shift_ppm", "shift_std_ppm", "shift_q02_ppm", "shift_q03_ppm",
+                                            "shift_q97_ppm", "shift_q98_ppm"))
+            q_med = qmat["shift_ppm"][1]
+            q_std = qmat["shift_std_ppm"][1]
+            q_avg = q_med @ weights
+            total_std = np.sqrt(np.maximum((q_std ** 2 + (q_med - q_avg[:, None]) ** 2) @ weights, 0.0))
+            low = ((qmat["shift_q02_ppm"][1] + qmat["shift_q03_ppm"][1]) / 2.0) @ weights
+            high = ((qmat["shift_q97_ppm"][1] + qmat["shift_q98_ppm"][1]) / 2.0) @ weights
+            half_width = {int(a): 1.96 * float(s) for a, s in zip(qmat["shift_ppm"][0], total_std)}
+            tails = {int(a): [float(lo), float(hi)] for a, lo, hi in zip(qmat["shift_ppm"][0], low, high)}
+            if not all(math.isfinite(w) and w > 0 for w in half_width.values()) \
+                    or not all(math.isfinite(x) for pair in tails.values() for x in pair):
                 raise ValueError("non-finite or non-positive interval width")
-            quantile_models[nucleus] = quantiles.model_id  # its solvent warning repeats the point run's
+            quantile_models[nucleus] = quantiles.model_id
         except Exception as error:
             half_width = {}
             warnings.append(f"{nucleus} uncertainty omitted: the CSP5q quantile run failed ({error}).")
-        for row in rows.itertuples(index=False):
-            isotope = molecule.GetAtomWithIdx(int(row.atom_index)).GetIsotope()
-            if isotope and isotope != int(nucleus[:-1]):
-                continue
-            shift = float(row.shift_ppm)
+        for atom_idx, mean, sd, per_conf in zip(atom_order, means, spreads, values):
+            shift = round(float(mean), 4)
             if not math.isfinite(shift):
-                raise ValueError(f"Non-finite {nucleus} shift at atom {row.atom_index}.")
-            entry = {"nucleus": nucleus, "atom_index": int(row.atom_index), "shift_ppm": shift}
-            if int(row.atom_index) in half_width:
-                entry["uncertainty_ppm"] = round(half_width[int(row.atom_index)], 3)
-                entry["interval_95_ppm"] = [round(x, 3) for x in tails[int(row.atom_index)]]
+                raise ValueError(f"Non-finite {nucleus} shift at atom {atom_idx}.")
+            entry = {"nucleus": nucleus, "atom_index": int(atom_idx), "shift_ppm": shift,
+                     "conformer_shifts_ppm": per_conf.tolist(), "conformer_sd_ppm": float(sd)}
+            if int(atom_idx) in half_width:
+                entry["uncertainty_ppm"] = round(half_width[int(atom_idx)], 3)
+                entry["interval_95_ppm"] = [round(x, 3) for x in tails[int(atom_idx)]]
             shifts.append(entry)
         models[nucleus] = result.model_id
-        states[nucleus] = len(result.conformer_mol_records) or 1
+        states[nucleus] = n_conf
         warnings.extend(result.warnings)
         solvent_key = result.solvent_key
     if not shifts:
         raise ValueError("The candidate has no hydrogen or carbon atoms.")
-    response = {"engine": "CSP5", "version": csp5.__version__, "models": models,
+    response = {"engine": NAME, "version": csp5.__version__, "models": models,
                 "rdkit_version": rdBase.rdkitVersion, "torch_version": str(torch.__version__),
                 "solvent": solvent, "solvent_key": solvent_key,
-                "conformers_requested": conformers, "conformers_used": states,
-                "device": "cpu", "random_seed": 42, "temperature_K": temperature_k,
+                "conformers_requested": conformers, "conformers_converged": n_converged, "conformers_used": states,
+                "energy_method": energy_method, "device": "cpu", "random_seed": 42, "temperature_K": temperature_k,
+                "ensemble": ensemble, "ff_max_iters": 2000, "energy_window_kcal_mol": ENERGY_WINDOW_KCAL,
                 "atom_index_convention": "Zero-based index in Chem.AddHs(Chem.MolFromSmiles(smiles)); atom map = index + 1",
                 "mapped_smiles_explicit_h": mapped, "shifts": shifts, "warnings": list(dict.fromkeys(warnings))}
     if quantile_models:
         response["uncertainty"] = {"models": quantile_models, "definition": (
-            "uncertainty_ppm = 1.96 x shift_std_ppm of the CSP5q model, a Gaussian-equivalent 95% half-width "
-            "((q90 - q10)/2.563 plus conformer variance), on the same seeded conformer ensemble as the point "
-            "model. interval_95_ppm = [q2.5, q97.5] from the calibrated quantiles (interpolated from the 2/3% "
-            "and 97/98% quantiles); its long, mostly upper tails make it wider and asymmetric about shift_ppm, "
-            "which stays the point-model value.")}
+            "uncertainty_ppm = 1.96 x shift_std_ppm of the CSP5q model, a Gaussian-equivalent core half-width "
+            "((q90 - q10)/2.563 plus conformer variance), on the same converged, deduplicated conformer ensemble "
+            "as the point model. interval_95_ppm = [q2.5, q97.5] averages the per-conformer quantile endpoints; "
+            "long upper tails make it wider and asymmetric about shift_ppm.")}
     return response
 
 
@@ -123,7 +196,9 @@ if __name__ == "__main__":
 
     def _one(smiles, request):
         try:  # CSP5 caches loaded models, so later molecules reuse them.
-            return _run_in_engine(smiles, **request)
+            res = _run_in_engine(smiles, **request)
+            json.dumps(res, allow_nan=False)
+            return res
         except Exception as error:
             return {"error": str(error)}
 

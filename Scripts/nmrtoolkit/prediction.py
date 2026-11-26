@@ -1,18 +1,22 @@
-"""Forward shift predictions for proposed structures, with separate engine results."""
-from concurrent.futures import ThreadPoolExecutor, as_completed
+"""Forward shift predictions for proposed structures, running one isolated engine per call."""
 import csv
-from importlib import import_module
 import math
 from pathlib import Path
 import re
 from time import monotonic
 
+from . import predict_cascade, predict_csp5, predict_magnet
+from .prediction_worker import run_worker
 from .storage import write_json
 
 
-ENGINES = {"csp5": ("CSP5", "#006b6b"), "cascade": ("CASCADE-2.0", "#965110"), "magnet": ("MagNET", "#855392")}
+ADAPTERS = {"csp5": predict_csp5, "cascade": predict_cascade, "magnet": predict_magnet}
+ENGINES = {key: adapter.NAME for key, adapter in ADAPTERS.items()}
 NUCLEI = {1: "1H", 6: "13C"}
+DEFAULT_CONFORMERS = 10
+DEFAULT_TEMPERATURE_K = 298.15
 CONFIDENCE_RANK = {"high": 0, "moderate": 1, "low": 2}
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 SOLVENT_ALIASES = {
     "chloroform": "cdcl3", "chloroform-d": "cdcl3", "chcl3": "cdcl3",
     "dichloromethane": "cd2cl2", "dichloromethane-d2": "cd2cl2", "dcm": "cd2cl2",
@@ -30,73 +34,102 @@ SOLVENT_ALIASES = {
     "chlorobenzene": "chlorobenzene-d5", "c6d5cl": "chlorobenzene-d5",
     "trifluoroethanol": "trifluoroethanol-d3", "tfe": "trifluoroethanol-d3", "cf3cd2od": "trifluoroethanol-d3",
 }
-ENGINE_ELEMENTS = {
-    "csp5": {"H", "C", "N", "O", "F", "Si", "P", "S", "Cl", "Br", "I"},
-    "cascade": {"H", "C", "N", "O", "F", "Si", "P", "S", "Cl", "Br", "I"},
-    "magnet": {"H", "C", "N", "O", "F", "Cl", "S"},
-}
-MAGNET_SOLVENTS = {
-    "cdcl3", "cd2cl2", "c6d6", "cd3cn", "cd3od", "d2o", "acetone-d6",
-    "dmso-d6", "thf-d8", "toluene-d8", "chlorobenzene-d5", "trifluoroethanol-d3",
-}
 
 
 def _normalize_solvent(solvent):
     if not solvent or not solvent.strip():
-        raise ValueError("Specify a positive conformer count and a solvent.")
+        raise ValueError("Specify a non-empty solvent.")
     key = solvent.strip().lower()
     if "/" in key:
         parts = [SOLVENT_ALIASES.get(p.strip(), p.strip()) for p in key.split("/") if p.strip()]
         if not parts:
-            raise ValueError("Specify a positive conformer count and a solvent.")
+            raise ValueError("Specify a non-empty solvent.")
         return parts[0] if all(p == parts[0] for p in parts) else "/".join(parts)
     return SOLVENT_ALIASES.get(key, key)
 
 
 def _ineligible_reason(engine, molecule, solvent):
     from rdkit import Chem
+    from rdkit.Chem import AllChem
+    adapter = ADAPTERS[engine]
     atoms = list(molecule.GetAtoms())
     atomic_nums = {a.GetAtomicNum() for a in atoms}
-    if engine == "cascade":
+    if adapter.NUCLEI == (6,):
         if 6 not in atomic_nums:
-            return "CASCADE-2.0 predicts 13C only and requires at least one carbon atom."
-    elif not ({1, 6} & atomic_nums):
-        return f"{ENGINES[engine][0]} requires at least one hydrogen or carbon atom."
-    allowed = ENGINE_ELEMENTS.get(engine)
-    if allowed is not None:
-        unsupported = sorted({a.GetSymbol() for a in atoms} - allowed)
-        if unsupported:
-            return (f"Unsupported elements for {ENGINES[engine][0]}: {', '.join(unsupported)} "
-                    f"(supports {', '.join(sorted(allowed))}).")
-    if engine in ("cascade", "magnet") and Chem.GetFormalCharge(molecule) != 0:
-        return f"{ENGINES[engine][0]} requires a net-neutral molecule."
-    if engine == "magnet" and solvent not in MAGNET_SOLVENTS:
-        return (f"Unsupported solvent for MagNET: {solvent!r} "
-                f"(calibrated for {', '.join(sorted(MAGNET_SOLVENTS))}).")
+            return f"{adapter.NAME} predicts 13C only and requires at least one carbon atom."
+    elif not (set(adapter.NUCLEI) & atomic_nums):
+        return f"{adapter.NAME} requires at least one hydrogen or carbon atom."
+    unsupported = sorted({a.GetSymbol() for a in atoms} - adapter.ELEMENTS)
+    if unsupported:
+        return (f"Unsupported elements for {adapter.NAME}: {', '.join(unsupported)} "
+                f"(supports {', '.join(sorted(adapter.ELEMENTS))}).")
+    if adapter.NEUTRAL_ONLY and Chem.GetFormalCharge(molecule) != 0:
+        return f"{adapter.NAME} requires a net-neutral molecule."
+    if adapter.SOLVENTS is not None and solvent not in adapter.SOLVENTS:
+        return (f"Unsupported solvent for {adapter.NAME}: {solvent!r} "
+                f"(calibrated for {', '.join(sorted(adapter.SOLVENTS))}).")
+    if adapter.REQUIRES_MMFF and not AllChem.MMFFHasAllMoleculeParams(molecule):
+        return f"{adapter.NAME} requires MMFF94 force-field parameters, which are missing for this structure."
+    if not adapter.REQUIRES_MMFF and not AllChem.MMFFHasAllMoleculeParams(molecule) \
+            and not AllChem.UFFHasAllMoleculeParams(molecule):
+        return f"{adapter.NAME} requires MMFF94 or UFF force-field parameters, which are missing for this structure."
     return None
+
+
+def _read_mol_file(path, *, single_sdf=False):
+    from rdkit import Chem
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix == ".mol":
+        return Chem.MolFromMolFile(str(path))
+    if suffix == ".sdf":
+        records = Chem.SDMolSupplier(str(path))
+        if single_sdf and len(records) != 1:
+            raise ValueError("Expected one molecule in the SDF file.")
+        return records[0] if len(records) else None
+    raise ValueError("Use a .mol or .sdf structure file.")
+
+
+def _are_mirror_enantiomers(first, second):
+    from rdkit import Chem
+    inverted = Chem.Mol(first)
+    for atom in inverted.GetAtoms():
+        tag = atom.GetChiralTag()
+        if tag == Chem.ChiralType.CHI_TETRAHEDRAL_CW:
+            atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+        elif tag == Chem.ChiralType.CHI_TETRAHEDRAL_CCW:
+            atom.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+    return Chem.MolToSmiles(inverted, isomericSmiles=True) == Chem.MolToSmiles(second, isomericSmiles=True)
+
+
+def _can_realize_3d(molecule):
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+    for use_random in (False, True):
+        probe = Chem.Mol(molecule)
+        params = AllChem.ETKDGv3()
+        params.randomSeed = 42
+        params.useRandomCoords = use_random
+        if hasattr(params, "timeout"):
+            params.timeout = 2
+        if AllChem.EmbedMolecule(probe, params) == 0:
+            Chem.AssignStereochemistryFrom3D(probe)
+            if all(a.GetChiralTag() in (Chem.ChiralType.CHI_UNSPECIFIED, probe.GetAtomWithIdx(a.GetIdx()).GetChiralTag())
+                   for a in molecule.GetAtoms()):
+                return True
+    return False
 
 
 def _structure(smiles, structure):
     try:
         from rdkit import Chem
         from rdkit.Chem import rdDepictor
+        from rdkit.Chem.EnumerateStereoisomers import EnumerateStereoisomers, StereoEnumerationOptions
     except ImportError as exc:
         raise RuntimeError("Structure input requires RDKit in the toolkit environment (reports extra).") from exc
     if (smiles is None) == (structure is None):
         raise ValueError("Supply one SMILES string or one MOL/SDF file.")
-    if structure is None:
-        source = Chem.MolFromSmiles(smiles)
-    else:
-        path = Path(structure)
-        if path.suffix.lower() == ".mol":
-            source = Chem.MolFromMolFile(str(path))
-        elif path.suffix.lower() == ".sdf":
-            records = Chem.SDMolSupplier(str(path))
-            if len(records) != 1:
-                raise ValueError("Expected one molecule in the SDF file.")
-            source = records[0]
-        else:
-            raise ValueError("Use a .mol or .sdf structure file.")
+    source = Chem.MolFromSmiles(smiles) if structure is None else _read_mol_file(structure, single_sdf=True)
     if source is None or source.GetNumAtoms() == 0:
         raise ValueError("Could not read a molecular structure.")
     if len(Chem.GetMolFrags(source)) != 1:
@@ -107,24 +140,43 @@ def _structure(smiles, structure):
         raise ValueError("These solution-shift models require a closed-shell structure.")
     if any(group.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE for group in source.GetStereoGroups()):
         raise ValueError("Specify one stereoisomer for an AND/OR stereo group before predicting its shifts.")
+    input_2d_block = (Chem.MolToMolBlock(source)
+                      if structure is not None and source.GetNumConformers() and not source.GetConformer().Is3D()
+                      else None)
     allow_nontetrahedral = Chem.GetAllowNontetrahedralChirality()
     try:
         Chem.SetAllowNontetrahedralChirality(False)
         stereo = list(Chem.FindPotentialStereo(source))
     finally:
         Chem.SetAllowNontetrahedralChirality(allow_nontetrahedral)
-    has_unassigned_stereo = any(s.specified != Chem.StereoSpecified.Specified for s in stereo)
-    only_enantiomers = len(stereo) == 1 and stereo[0].type == Chem.StereoType.Atom_Tetrahedral
-    if has_unassigned_stereo and not only_enantiomers:
-        raise ValueError("Specify each stereocenter and alkene geometry, or predict its explicit candidates separately.")
+    unassigned = [s for s in stereo if s.specified != Chem.StereoSpecified.Specified]
+    ring_specified = sum(s.specified == Chem.StereoSpecified.Specified and source.GetAtomWithIdx(s.centeredOn).IsInRing()
+                         for s in stereo if s.type == Chem.StereoType.Atom_Tetrahedral)
     warnings = []
-    if has_unassigned_stereo:
-        source.GetAtomWithIdx(stereo[0].centeredOn).SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
-        warnings.append("One representative enantiomer was used for the single unspecified stereocenter.")
+    if unassigned:
+        if len(stereo) == 1 and unassigned[0].type == Chem.StereoType.Atom_Tetrahedral:
+            source.GetAtomWithIdx(unassigned[0].centeredOn).SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+            warnings.append("One representative enantiomer was used for the single unspecified stereocenter.")
+        else:
+            options = StereoEnumerationOptions(onlyUnassigned=True, unique=True, maxIsomers=3, tryEmbedding=True)
+            isomers = list(EnumerateStereoisomers(source, options=options))
+            if len(isomers) == 1:
+                source = isomers[0]
+            elif (len(isomers) == 2 and all(s.type == Chem.StereoType.Atom_Tetrahedral for s in unassigned)
+                  and _are_mirror_enantiomers(isomers[0], isomers[1])):
+                source = isomers[0]
+                warnings.append("One representative enantiomer was used for the unassigned enantiomeric framework.")
+            else:
+                raise ValueError("Specify each stereocenter and alkene geometry, or predict its explicit candidates separately.")
     canonical = Chem.MolToSmiles(source, isomericSmiles=True)
     molecule = Chem.AddHs(Chem.MolFromSmiles(canonical))
+    if not unassigned and ring_specified >= 2 and not _can_realize_3d(molecule):
+        raise ValueError("The specified ring stereochemistry could not be realized in 3D.")
     rdDepictor.Compute2DCoords(molecule)
-    return canonical, molecule, Chem.MolToMolBlock(molecule), warnings
+    molblock = Chem.MolToMolBlock(molecule)
+    if input_2d_block is not None:
+        molecule.SetProp("_input_layout_molblock", input_2d_block)
+    return canonical, molecule, molblock, warnings
 
 
 def _methyl_parent(atom):
@@ -149,7 +201,7 @@ def _positions(engine, result, molecule):
         seen.add(index)
         atom = molecule.GetAtomWithIdx(index)
         nucleus = shift["nucleus"]
-        if nucleus not in NUCLEI.values() or nucleus != NUCLEI.get(atom.GetAtomicNum()):
+        if nucleus != NUCLEI.get(atom.GetAtomicNum()):
             raise ValueError(f"{engine} returned {nucleus} for atom {index} ({atom.GetSymbol()}).")
         ppm = float(shift["shift_ppm"])
         if not math.isfinite(ppm):
@@ -159,7 +211,8 @@ def _positions(engine, result, molecule):
         width = shift.get("uncertainty_ppm")
         row = {"engine": engine, "nucleus": nucleus, "atom_index": index,
                "attached_atom_index": parent_index, "shift_ppm": ppm,
-               "uncertainty_ppm": None if width is None else float(width), "confidence": shift.get("confidence")}
+               "uncertainty_ppm": None if width is None else float(width), "confidence": shift.get("confidence"),
+               "conformer_sd_ppm": shift.get("conformer_sd_ppm")}
         rows.append(row)
         methyl = _methyl_parent(atom)
         groups.setdefault((nucleus, index if methyl is None else methyl), []).append(row)
@@ -180,18 +233,23 @@ def _center(members):
 
 
 def _correlations(rows, molecule):
-    """Predicted HSQC (1-bond) and HMBC (2-3-bond) H-C pairs from bond-graph distances."""
+    """Predicted HSQC (1-bond) and HMBC (2-3-bond) H-C pairs from shortest bond-graph distances."""
     from rdkit import Chem
     distance = Chem.GetDistanceMatrix(molecule)
-    groups = {}
-    for atom in molecule.GetAtoms():
-        if atom.GetAtomicNum() == 1 and atom.GetDegree() == 1:
-            methyl = _methyl_parent(atom)
-            groups.setdefault(("H", atom.GetIdx()) if methyl is None else ("C", methyl), []).append(atom.GetIdx())
     carbons = [a for a in molecule.GetAtoms() if a.GetAtomicNum() == 6]
     hsqc, hmbc = [], []
     for engine in dict.fromkeys(row["engine"] for row in rows):
         by_atom = {row["atom_index"]: row for row in rows if row["engine"] == engine}
+        has_h = any(r["nucleus"] == "1H" for r in by_atom.values())
+        groups = {}
+        for atom in molecule.GetAtoms():
+            if atom.GetAtomicNum() == 1 and atom.GetDegree() == 1:
+                if has_h:
+                    methyl = _methyl_parent(atom)
+                    key = ("H", atom.GetIdx()) if methyl is None else ("C", methyl)
+                else:  # 13C-only engines have no per-H shifts; avoid duplicate blank-1H CH2/NH2 rows.
+                    key = ("P", atom.GetNeighbors()[0].GetIdx())
+                groups.setdefault(key, []).append(atom.GetIdx())
         for members in groups.values():
             h = _center([by_atom[i] for i in members]) if all(i in by_atom for i in members) else None
             parent = molecule.GetAtomWithIdx(members[0]).GetNeighbors()[0]
@@ -217,27 +275,13 @@ def _write_csv(path, rows):
         writer.writerows(rows)
 
 
-def _plot_positions(path, centers, engines):
-    from matplotlib.figure import Figure
-    nuclei = [key for key in NUCLEI.values() if any(p["nucleus"] == key for p in centers)]
-    figure = Figure(figsize=(8, 1.9 * len(nuclei) + 0.55), layout="constrained")
-    for panel, nucleus in enumerate(nuclei, 1):
-        axis = figure.add_subplot(len(nuclei), 1, panel)
-        rows = [row for row in centers if row["nucleus"] == nucleus]
-        present = [engine for engine in engines if any(row["engine"] == engine for row in rows)]
-        for i, engine in enumerate(present):
-            x = [row["shift_ppm"] for row in rows if row["engine"] == engine]
-            axis.vlines(x, i - 0.28, i + 0.28, color=ENGINES[engine][1], linewidth=1.6)
-        bounds = [row["shift_ppm"] for row in rows]
-        pad = max(0.2 if nucleus == "1H" else 2.0, 0.05 * (max(bounds) - min(bounds)))
-        axis.set_xlim(max(bounds) + pad, min(bounds) - pad)
-        axis.set_ylim(len(present) - 0.5, -0.5)
-        axis.set_yticks(range(len(present)), [ENGINES[engine][0] for engine in present])
-        axis.set_xlabel(("¹H" if nucleus == "1H" else "¹³C") + " chemical shift (ppm)")
-        axis.spines[["top", "right", "left"]].set_visible(False)
-        axis.tick_params(axis="y", length=0)
-    figure.suptitle("Predicted resonance positions")
-    figure.savefig(path, dpi=150)
+def _valid_batch_name(name):
+    if not name or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?", name):
+        return False
+    lower = name.casefold()
+    if lower in {"batch.json", "_workers"} or name.split(".")[0].upper() in WINDOWS_RESERVED:
+        return False
+    return True
 
 
 def _read_batch(path, root):
@@ -245,16 +289,17 @@ def _read_batch(path, root):
     path = Path(path)
     with path.open(encoding="utf-8-sig", newline="") as stream:
         rows = list(csv.DictReader(stream))
-    items, names = [], set()
+    items, seen = [], set()
     for number, row in enumerate(rows, 2):
         value = {k: (row.get(k) or "").strip() or None for k in ("name", "smiles", "structure", "layout")}
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value["name"] or "") or value["name"] in names:
-            raise ValueError(f"Batch row {number}: give a unique name of letters, digits, '.', '_' or '-'.")
-        names.add(value["name"])
+        name = value["name"]
+        if not _valid_batch_name(name) or name.casefold() in seen:
+            raise ValueError(f"Batch row {number}: give a unique, valid folder name of letters, digits, '.', '_' or '-'.")
+        seen.add(name.casefold())
         for key in ("structure", "layout"):
             if value[key]:
                 value[key] = path.parent / value[key]
-        items.append({**value, "dest": root / value["name"]})
+        items.append({**value, "dest": root / name})
     if not items:
         raise ValueError("The batch file lists no candidates.")
     return items
@@ -263,14 +308,19 @@ def _read_batch(path, root):
 def _layout(item):
     """Explicit layout file, else a 2D input MOL/SDF, whose orientation the structure figure follows."""
     from rdkit import Chem
-    path = item.get("layout") or item.get("structure")
-    if not path:
-        return None
-    mol = Chem.MolFromMolFile(str(path)) if Path(path).suffix.lower() == ".mol" \
-        else next(iter(Chem.SDMolSupplier(str(path))), None)
-    if mol is None or not mol.GetNumConformers() or (mol.GetConformer().Is3D() and not item.get("layout")):
-        return None
-    return mol
+    if item.get("layout"):
+        try:
+            mol = _read_mol_file(item["layout"])
+        except Exception as exc:
+            item["info"]["warnings"].append(f"Layout template ignored ({exc}); the default depiction was used.")
+            return None
+        if mol is None or not mol.GetNumConformers() or mol.GetConformer().Is3D():
+            item["info"]["warnings"].append("Layout template ignored because it has no 2D coordinates; the default depiction was used.")
+            return None
+        return mol
+    if item["molecule"].HasProp("_input_layout_molblock"):
+        return Chem.MolFromMolBlock(item["molecule"].GetProp("_input_layout_molblock"))
+    return None
 
 
 def _record(item, engine, result, seconds, batch_size):
@@ -289,44 +339,59 @@ def _record(item, engine, result, seconds, batch_size):
         item["errors"].append(f"{engine}: {exc}")
 
 
-def _write_outputs(item, engines, plot, correlations):
+def _write_outputs(item, engine, plot, correlations):
     by_engine, dest, info = item["by_engine"], item["dest"], item["info"]
-    if by_engine:
-        rows = [row for engine in engines if engine in by_engine for row in by_engine[engine][0]]
-        centers = [row for engine in engines if engine in by_engine for row in by_engine[engine][1]]
-        _write_csv(dest / "shifts.csv", rows)
-        _write_csv(dest / "positions.csv", centers)
-        if correlations:
-            for name, table in zip(("hsqc", "hmbc"), _correlations(rows, item["molecule"])):
-                info.setdefault("correlation_rows", {})[name] = len(table)
-                if table:
-                    _write_csv(dest / f"{name}.csv", table)
-        if plot:
-            _plot_positions(dest / "sticks.png", centers, engines)
-            panels = [(ENGINES[e][0], {r["atom_index"]: r["shift_ppm"] for r in by_engine[e][0]})
-                      for e in engines if e in by_engine]
-            try:
-                from .structure_figure import draw_shift_structures
-                info["warnings"] += draw_shift_structures(item["molecule"], panels, dest / "structure_shifts.png",
-                                                          layout=_layout(item))
-            except Exception as exc:
-                info["warnings"].append(f"Structure figure not drawn: {exc}")
+    try:
+        if engine in by_engine:
+            rows, centers = by_engine[engine]
+            _write_csv(dest / "shifts.csv", rows)
+            _write_csv(dest / "positions.csv", centers)
+            if correlations:
+                for name, table in zip(("hsqc", "hmbc"), _correlations(rows, item["molecule"])):
+                    info.setdefault("correlation_rows", {})[name] = len(table)
+                    if table:
+                        _write_csv(dest / f"{name}.csv", table)
+            if plot:
+                panels = [(ENGINES[engine], {r["atom_index"]: r["shift_ppm"] for r in rows})]
+                try:
+                    from .structure_figure import draw_shift_structures
+                    info["warnings"] += draw_shift_structures(item["molecule"], panels, dest / "structure_shifts.png",
+                                                              layout=_layout(item))
+                except Exception as exc:
+                    info["warnings"].append(f"Structure figure not drawn: {exc}")
+    except Exception as exc:
+        item["errors"].append(f"output: {exc}")
+        info["output_error"] = str(exc)
     write_json(dest / "run.json", info)
 
 
-def run_prediction(*, smiles=None, structure=None, batch=None, engines=("csp5",), solvent="cdcl3", conformers=5,
-                   temperature_k=None, plot=True, correlations=False, layout=None, output, executables=None):
-    """Write a new run directory. Retain successful predictions if a sibling engine fails.
+def run_prediction(*, smiles=None, structure=None, batch=None, engine="csp5", engines=None, solvent="cdcl3",
+                   conformers=DEFAULT_CONFORMERS, temperature_k=DEFAULT_TEMPERATURE_K, plot=True,
+                   correlations=False, layout=None, output, executable=None, executables=None):
+    """Write a new run directory for one engine.
 
-    `batch` is a CSV of candidates; each gets its own subfolder, and each engine's interpreter,
+    `batch` is a CSV of candidates; each gets its own subfolder, and the engine's interpreter,
     libraries and weights load once for the whole batch."""
-    if not engines or len(set(engines)) != len(engines) or any(e not in ENGINES for e in engines):
-        raise ValueError(f"Select unique engines from {', '.join(ENGINES)}.")
-    if conformers < 1:
-        raise ValueError("Specify a positive conformer count and a solvent.")
-    solvent_norm = _normalize_solvent(solvent)
-    if temperature_k is not None and (not math.isfinite(temperature_k) or temperature_k <= 0):
+    if engines is not None:
+        selected = [engines] if isinstance(engines, str) else list(engines)
+        if len(selected) != 1:
+            raise ValueError("Submit one predictor per call (for example --engine csp5) so faster results "
+                             "are available without waiting on slower engines.")
+        engine = selected[0]
+    if engine not in ADAPTERS:
+        raise ValueError(f"Select one engine from {', '.join(ADAPTERS)}.")
+    if conformers is None:
+        conformers = DEFAULT_CONFORMERS
+    if isinstance(conformers, bool) or conformers < 1:
+        raise ValueError("Specify a positive conformer count.")
+    if temperature_k is None:
+        temperature_k = DEFAULT_TEMPERATURE_K
+    if not math.isfinite(temperature_k) or temperature_k <= 0:
         raise ValueError("Conformer weighting temperature must be a positive finite value in kelvin.")
+    if batch is not None and layout is not None:
+        raise ValueError("Specify per-candidate layouts in the batch CSV 'layout' column rather than --layout.")
+    solvent_norm = _normalize_solvent(solvent)
+    exe = executable or (executables or {}).get(engine)
     root = Path(output).resolve()
     items = [{"name": None, "smiles": smiles, "structure": structure, "layout": layout, "dest": root}] \
         if batch is None else _read_batch(batch, root)
@@ -334,67 +399,61 @@ def run_prediction(*, smiles=None, structure=None, batch=None, engines=("csp5",)
     for item in items:
         try:
             canonical, molecule, molblock, warnings = _structure(item["smiles"], item["structure"])
-            skipped = {e: r for e in engines if (r := _ineligible_reason(e, molecule, solvent_norm))}
-            if len(skipped) == len(engines):
-                raise ValueError(" | ".join(f"{engine}: {reason}" for engine, reason in skipped.items()))
+            skip_reason = _ineligible_reason(engine, molecule, solvent_norm)
+            if skip_reason and batch is None:
+                raise ValueError(f"{engine}: {skip_reason}")
         except Exception as exc:
             if batch is None:
                 raise
             item["error"] = str(exc)
             continue
-        warnings += [f"{engine} skipped: {reason}" for engine, reason in skipped.items()]
-        item.update(molecule=molecule, molblock=molblock, skipped=skipped, by_engine={}, errors=[], info={
+        if skip_reason:
+            warnings.append(f"{engine} skipped: {skip_reason}")
+        item.update(molecule=molecule, molblock=molblock, skipped=bool(skip_reason), by_engine={}, errors=[], info={
             "name": item["name"], "smiles": canonical,
             "input": item["smiles"] if item["structure"] is None else str(Path(item["structure"]).resolve()),
             "atom_indices": "Zero-based positions in structure.sdf, including explicit hydrogens.",
-            "solvent_requested": solvent, "solvent_normalized": solvent_norm, "conformers_requested": conformers,
-            "temperature_K_requested": temperature_k, "warnings": warnings,
+            "solvent_requested": solvent, "solvent_normalized": solvent_norm,
+            "conformers_requested": conformers, "temperature_K_requested": temperature_k, "warnings": warnings,
             "position_convention": "One position per atom, with protons on each CH3 or CH4 carbon averaged. "
-                                   "Other sites can overlap. Stick lengths are identifiers.",
-            "engines": {engine: {"status": "skipped", "reason": reason} for engine, reason in skipped.items()}})
+                                   "Other sites require manual equivalence checking.",
+            "engines": {engine: {"status": "skipped", "reason": skip_reason}} if skip_reason else {}})
         prepared.append(item)
-    if not prepared:
-        raise ValueError(" | ".join(f"{item['name']}: {item['error']}" for item in items))
+    members = [item for item in prepared if not item["skipped"]]
+    if not members:
+        reasons = [f"{item['name']}: {item.get('error') or item['info']['engines'][engine]['reason']}" for item in items]
+        raise ValueError(" | ".join(reasons))
     root.mkdir(parents=True, exist_ok=False)
     for item in prepared:
         item["dest"].mkdir(exist_ok=True)
         (item["dest"] / "structure.sdf").write_text(item["molblock"] + "$$$$\n", encoding="utf-8")
-    workers = root if batch is None else root / "_workers"
-
-    def run(engine, members):
-        start = monotonic()
-        options = {"temperature_k": temperature_k} if temperature_k is not None else {}
-        adapter = import_module(f".predict_{engine}", __package__)
-        results = adapter.predict([item["info"]["smiles"] for item in members], solvent=solvent_norm,
-                                  conformers=conformers, workdir=workers / engine,
-                                  executable=(executables or {}).get(engine), **options)
+    workdir = root if batch is None else root / "_workers" / engine
+    start = monotonic()
+    try:
+        request = {"molecules": [item["info"]["smiles"] for item in members],
+                   "solvent": solvent_norm, "conformers": conformers, "temperature_k": temperature_k}
+        results = run_worker(engine, ADAPTERS[engine].__file__, request, workdir, exe)["results"]
         if len(results) != len(members):
             raise ValueError(f"{engine} returned {len(results)} results for {len(members)} structures.")
-        return results, round(monotonic() - start, 2)
-
-    jobs = {e: [item for item in prepared if e not in item["skipped"]] for e in engines}
-    jobs = {e: members for e, members in jobs.items() if members}
-    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        tasks = {pool.submit(run, engine, members): engine for engine, members in jobs.items()}
-        for task in as_completed(tasks):
-            engine, members = tasks[task], jobs[tasks[task]]
-            try:
-                results, seconds = task.result()
-            except Exception as exc:
-                results, seconds = [{"error": str(exc)}] * len(members), None
-            for item, result in zip(members, results):
-                _record(item, engine, result, seconds, len(members))
+        seconds = round(monotonic() - start, 2)
+    except Exception as exc:
+        results, seconds = [{"error": str(exc)}] * len(members), None
+    for item, result in zip(members, results):
+        _record(item, engine, result, seconds, len(members))
     for item in prepared:
-        _write_outputs(item, engines, plot, correlations)
+        _write_outputs(item, engine, plot, correlations)
     if batch is None:
         if prepared[0]["errors"]:
             raise RuntimeError(f"Results in {root}. " + " | ".join(prepared[0]["errors"]))
         return root
-    for directory in [*(workers / e for e in jobs), workers]:
+    for directory in (workdir, workdir.parent):
         if directory.is_dir() and not any(directory.iterdir()):
             directory.rmdir()
-    write_json(root / "batch.json", {"engines": list(engines), "solvent_normalized": solvent_norm, "candidates": [
-        {"name": item["name"], "input": item["smiles"] or str(item["structure"]), "error": item.get("error"),
+    write_json(root / "batch.json", {"engine": engine, "engines": [engine], "solvent_normalized": solvent_norm,
+                                     "conformers_requested": conformers, "elapsed_seconds": seconds, "candidates": [
+        {"name": item["name"],
+         "input": item["smiles"] or (str(item["structure"]) if item["structure"] else None),
+         "error": item.get("error") or (item["info"].get("output_error") if "info" in item else None),
          "engines": {e: s["status"] for e, s in item["info"]["engines"].items()} if "info" in item else {}}
         for item in items]})
     failed = [item["name"] for item in items if item.get("error") or item.get("errors")]

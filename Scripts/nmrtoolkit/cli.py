@@ -170,16 +170,18 @@ def build_parser():
     source.add_argument("--batch", type=Path,
                         help="CSV of candidates (name, smiles or structure, optional layout); engines load once")
     p.add_argument("--layout", type=Path, help="2D .mol/.sdf whose orientation the structure figure follows")
-    p.add_argument("--engines", "--engine", nargs="+", choices=ENGINES, default=["csp5"],
-                   help="Predictors to run in parallel (default: csp5)")
+    p.add_argument("--engine", "--engines", dest="engines", nargs="+", choices=ENGINES, default=["csp5"],
+                   help="Single predictor to run (default: csp5; submit engines separately)")
     p.add_argument("--solvent", default="cdcl3", help="Requested solvent (default: cdcl3)")
-    p.add_argument("--conformers", type=int, default=5, help="Requested starting conformers (default: 5)")
-    p.add_argument("--temperature-k", type=float, help="Conformer Boltzmann-weighting temperature for all engines (default: 298.15 K)")
+    p.add_argument("--conformers", type=int, default=10,
+                   help="Starting conformer count (default: 10; adjust for rigidity or flexibility)")
+    p.add_argument("--temperature-k", type=float, default=298.15,
+                   help="Conformer Boltzmann-weighting temperature in kelvin (default: 298.15)")
     p.add_argument("--no-plot", action="store_true",
-                   help="Save machine-readable results without the stick plot and labelled structure")
+                   help="Save machine-readable results without the shift-labelled structure figure")
     p.add_argument("--correlations", action="store_true",
                    help="Also write predicted HSQC (1-bond) and HMBC (2-3-bond) H-C tables")
-    for engine, (name, _) in ENGINES.items():
+    for engine, name in ENGINES.items():
         p.add_argument(f"--{engine}-python", help=f"Python executable in the {name} inference environment")
     p.add_argument("--out", type=Path, required=True, help="New output directory")
     p = sub.add_parser("process", help="Process a JSON recipe into a new run directory")
@@ -226,10 +228,6 @@ def main(argv=None):
                                   plot=not args.no_plot, correlations=args.correlations, layout=args.layout,
                                   output=args.out,
                                   executables={engine: getattr(args, f"{engine}_python") for engine in args.engines})
-            if args.batch is None:
-                for name, state in read_json(dest / "run.json")["engines"].items():
-                    if state.get("status") == "skipped":
-                        print(f"nmr: {name} skipped: {state['reason']}", file=sys.stderr)
             print(dest)
         elif args.command == "measure":
             print(run_measurement(args.spectrum, args.recipe, args.out))

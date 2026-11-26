@@ -5,6 +5,7 @@ and pinned public model files. Prediction itself runs locally without network ac
 """
 
 import argparse
+import ast
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -16,9 +17,11 @@ import tempfile
 import urllib.request
 
 
-COMMIT = "d97042eb411bb01166722d0ece044664f2828092"
 MODEL_DIRECTORY = "models/Predict_SMILES_FF_GPR/"
 ROOT = Path(__file__).resolve().parents[2]
+WORKER = ROOT / "Scripts" / "nmrtoolkit" / "predict_cascade.py"
+COMMIT = next(ast.literal_eval(node.value) for node in ast.parse(WORKER.read_text(encoding="utf-8")).body
+              if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "REVISION" for t in node.targets))
 LOCAL = Path(__file__).resolve().parent / "local"
 DEFAULT_ENV = LOCAL / "cascade"
 
@@ -105,8 +108,7 @@ def main():
     subprocess.run(command + ["--no-deps", "kgcnn==2.2.1"], env=settings, check=True)
     fetch_assets(local / "share" / "cascade2")
     print("Checking the model against the upstream benzene example...", flush=True)
-    worker = ROOT / "Scripts" / "nmrtoolkit" / "predict_cascade.py"
-    check = subprocess.run([str(python), str(worker), "--worker"], text=True, capture_output=True,
+    check = subprocess.run([str(python), str(WORKER), "--worker"], text=True, capture_output=True,
                            env={**settings, "CUDA_VISIBLE_DEVICES": "-1", "TF_CPP_MIN_LOG_LEVEL": "2"},
                            input=json.dumps({"molecules": ["c1ccccc1"], "conformers": 1, "solvent": "CDCl3"}))
     if check.returncode:
