@@ -1,29 +1,29 @@
 """2D structures labelled with 1H/13C shifts, shared by predicted and measured figures.
 
 Each heavy atom carries one note, ``δH`` over ``(δC)``: protons are shown on the
-atom that carries them (CH3/CH4 protons averaged, two different protons as
-``a/b``) and a carbon without a proton shift as ``(δC)``; see ``shift_labels``. The depiction depends
-only on the structure, or on a supplied layout, so predicted and experimental
-panels of one compound share orientation and scale. CoordGen gives the default
-depiction: it keeps rings regular and textbook-like (benzene with vertical
-bonds, steroids in the usual orientation, macrocycles as compact polygons).
-Labels are placed beside their atoms, away from bonds, atom symbols, ring
-interiors, other labels and the panel edge; a grey leader marks distant labels.
+atom that carries them (CH3/CH4 protons averaged, distinct protons joined as ``a/b``,
+tentative shifts marked with ``?``) and unprotonated carbons as ``(δC)``. CoordGen
+gives the default canonical depiction so predicted and measured panels share one
+orientation and scale, with automatic fallback when ring strain flips an *E/Z* alkene.
 """
 import io
 import math
+from pathlib import Path
+import re
 
 NOTE_COLOUR = (20, 50, 120)
 LEADER_COLOUR = (150, 150, 150)
 TITLE_HEIGHT = 34
 MAX_BOND_PX, MIN_BOND_PX = 52, 42
 LABEL_ROOM = (1.7, 1.1)  # free margin around the atoms for labels, in bond lengths (x, y)
+_NUMERIC_SHIFT_RE = re.compile(r"^([+-]?\d+(?:\.\d+)?)(\??)$")
+_NONFINITE_RE = re.compile(r"^[+-]?(?:nan|inf|infinity)\??$", re.IGNORECASE)
 
 
 def _canonical_copy(molecule):
-    """Copy rebuilt from the canonical SMILES and, per copied atom, its index in ``molecule``."""
+    """Copy rebuilt from canonical SMILES and, per copied atom, its index in ``molecule``."""
     from rdkit import Chem
-    smiles = Chem.MolToSmiles(molecule)
+    smiles = Chem.MolToSmiles(molecule, isomericSmiles=True)
     order = [int(i) for i in molecule.GetProp("_smilesAtomOutputOrder").strip("[]").split(",") if i]
     copy = Chem.MolFromSmiles(smiles)
     if copy is None or copy.GetNumAtoms() != len(order):
@@ -32,26 +32,14 @@ def _canonical_copy(molecule):
 
 
 def _drawing_molecule(molecule):
-    """Canonical heavy-atom molecule, the explicit-H index of its atoms, and the layout source.
-
-    Both copies come from canonical SMILES, so one compound is drawn identically
-    whatever SMILES was typed. The layout source has no tetrahedral stereo, so
-    stereoisomers (or an unspecified centre) share coordinates; wedges still follow
-    each structure. ``mapping[j]`` is the drawn atom that matches layout atom j.
-    """
+    """Canonical heavy-atom molecule and the explicit-H index of each heavy atom."""
     from rdkit import Chem
     heavy = Chem.Mol(molecule)
     for atom in heavy.GetAtoms():
         atom.SetIntProp("source_index", atom.GetIdx())
     heavy = Chem.RemoveAllHs(heavy)
     canon, order = _canonical_copy(heavy)
-    flat = Chem.Mol(heavy)
-    for atom in flat.GetAtoms():
-        atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
-    parsed, flat_order = _canonical_copy(flat)
-    drawn = {h: k for k, h in enumerate(order)}
-    source = [heavy.GetAtomWithIdx(h).GetIntProp("source_index") for h in order]
-    return canon, source, parsed, [drawn[h] for h in flat_order]
+    return canon, [heavy.GetAtomWithIdx(h).GetIntProp("source_index") for h in order]
 
 
 def _scale(molecule, bond=1.5):
@@ -93,8 +81,8 @@ def _set_coords(molecule, source, mapping):
     molecule.AddConformer(conf, assignId=True)
 
 
-def _depict(canon, parsed, mapping, layout):
-    """Set 2D coordinates on ``canon``: follow ``layout`` when it fits, otherwise CoordGen on ``parsed``."""
+def _depict(canon, layout):
+    """Set 2D coordinates on ``canon``: follow a full-graph ``layout`` match, else canonical CoordGen."""
     from rdkit import Chem
     from rdkit.Chem import rdCoordGen, rdDepictor
     warnings = []
@@ -104,56 +92,116 @@ def _depict(canon, parsed, mapping, layout):
             reason = "it has no 2D coordinates"
         else:
             _scale(template)
-            match = canon.GetSubstructMatch(template)
+            same_size = (template.GetNumAtoms() == canon.GetNumAtoms()
+                         and template.GetNumBonds() == canon.GetNumBonds())
+            match = canon.GetSubstructMatch(template) if same_size else ()
             reason = None if match else "it does not match the structure"
-            if match and template.GetNumAtoms() == canon.GetNumAtoms():
+            if match:
                 _set_coords(canon, template, match)
-            elif match:  # partial template: keep its atoms in place and build the rest around them
-                rdDepictor.GenerateDepictionMatching2DStructure(canon, template)
-            if match and not _geometry_kept(canon):
-                reason = "its double-bond geometry differs from the structure"
+                if not _geometry_kept(canon):
+                    reason = "its double-bond geometry differs from the structure"
         if reason is None:
             return warnings
         warnings.append(f"Layout template ignored because {reason}; the default depiction was used.")
-    rdCoordGen.AddCoords(parsed)
-    _scale(parsed)
-    _set_coords(canon, parsed, mapping)
+    # Clear tetrahedral tags on a copy so stereoisomers share heavy-atom coordinates while keeping wedges on canon.
+    flat = Chem.Mol(canon)
+    for atom in flat.GetAtoms():
+        atom.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+    rdCoordGen.AddCoords(flat)
+    _scale(flat)
+    canon.RemoveAllConformers()
+    canon.AddConformer(flat.GetConformer(), assignId=True)
     if not _geometry_kept(canon):
-        warnings.append("The default depiction does not reproduce every double-bond geometry; check the drawing.")
+        rdDepictor.Compute2DCoords(flat)
+        _scale(flat)
+        canon.RemoveAllConformers()
+        canon.AddConformer(flat.GetConformer(), assignId=True)
+        if not _geometry_kept(canon):
+            raise ValueError("Could not generate a 2D depiction that preserves every double-bond geometry.")
     return warnings
 
 
-def shift_labels(molecule, shifts):
-    """Map {atom_index: ppm} of the explicit-H ``molecule`` to {heavy atom index: 'δH (δC)' | 'δH' | '(δC)'}.
+def _parse_shift(raw, *, strip_parens=False):
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        if not math.isfinite(raw):
+            raise ValueError(f"Non-finite shift label: {raw!r}")
+        return float(raw), False, None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if strip_parens and text.startswith("(") and text.endswith(")"):
+            text = text[1:-1].strip()
+        if not text:
+            return None
+        normalized = text.replace("\u2212", "-")
+        if _NONFINITE_RE.fullmatch(normalized):
+            raise ValueError(f"Non-finite shift label: {raw!r}")
+        match = _NUMERIC_SHIFT_RE.fullmatch(normalized)
+        if match:
+            return float(match.group(1)), bool(match.group(2)), None
+        return None, False, text
+    raise TypeError(f"Shift label must be a number or string, got {type(raw).__name__}.")
 
-    Protons count on their attached atom (also N, O, S); CH3/CH4 protons are averaged;
-    different protons on one atom are joined high/low ('2.71/2.69') unless they round
-    to the same value. 1H two decimals, 13C one decimal.
+
+def shift_labels(molecule, shifts, *, sep=" "):
+    """Map {atom_index: ppm_or_str} of explicit-H ``molecule`` to {heavy atom index: 'δH (δC)' | 'δH' | '(δC)'}.
+
+    Numeric shifts (or strings like '3.85?' / '104.0?') format 1H to two decimals and 13C to one
+    decimal while preserving '?' tentative markers; CH3/CH4 protons are averaged and distinct
+    protons on one atom join high-to-low ('2.71/2.69'). Other non-empty strings pass through.
     """
     notes = {}
     for atom in molecule.GetAtoms():
         if atom.GetAtomicNum() == 1:
             continue
         hydrogens = [n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() == 1]
-        values = [float(shifts[h]) for h in hydrogens if h in shifts]
-        if values and atom.GetAtomicNum() == 6 and len(hydrogens) >= 3:
-            values = [sum(values) / len(values)]
-        proton = "/".join(dict.fromkeys(f"{v:.2f}" for v in sorted(values, reverse=True)))
-        carbon = f"({float(shifts[atom.GetIdx()]):.1f})" if atom.GetAtomicNum() == 6 and atom.GetIdx() in shifts else ""
-        text = " ".join(t for t in (proton, carbon) if t).replace("-", "\u2212")
+        parsed_h = [p for h in hydrogens if h in shifts and (p := _parse_shift(shifts[h])) is not None]
+        nums = [(val, tent) for val, tent, lit in parsed_h if lit is None]
+        lits = [lit for _, _, lit in parsed_h if lit is not None]
+        if nums and not lits and atom.GetAtomicNum() == 6 and len(hydrogens) >= 3:
+            nums = [(sum(v for v, _ in nums) / len(nums), any(t for _, t in nums))]
+        ordered = sorted(nums, key=lambda item: (item[0], not item[1]), reverse=True)
+        proton = "/".join(dict.fromkeys([*(f"{v:.2f}{'?' if t else ''}" for v, t in ordered), *lits]))
+        carbon = ""
+        if atom.GetAtomicNum() == 6 and atom.GetIdx() in shifts:
+            pc = _parse_shift(shifts[atom.GetIdx()], strip_parens=True)
+            if pc is not None:
+                carbon = f"({pc[0]:.1f}{'?' if pc[1] else ''})" if pc[2] is None else f"({pc[2]})"
+        text = sep.join(t for t in (proton, carbon) if t).replace("-", "\u2212")
         if text:
             notes[atom.GetIdx()] = text
     return notes
 
 
+def _font_candidates(bold):
+    names = list(("segoeuib.ttf", "DejaVuSans-Bold.ttf", "calibrib.ttf", "arialbd.ttf") if bold
+                 else ("segoeui.ttf", "DejaVuSans.ttf", "calibri.ttf", "arial.ttf"))
+    try:
+        import matplotlib
+        bundled = Path(matplotlib.get_data_path()) / "fonts" / "ttf" / (
+            "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
+        names.insert(2, str(bundled))
+    except Exception:
+        pass
+    return names
+
+
 def _font(size, bold=False):
     from PIL import ImageFont
-    for name in (("arialbd.ttf", "DejaVuSans-Bold.ttf") if bold else ("arial.ttf", "DejaVuSans.ttf")):
+    fallback = None
+    for name in _font_candidates(bold):
         try:
-            return ImageFont.truetype(name, size)
+            loaded = ImageFont.truetype(name, size)
         except OSError:
-            pass
-    return ImageFont.load_default(size)
+            continue
+        if fallback is None:
+            fallback = loaded
+        # Reject fonts such as Windows Arial that map Unicode subscripts/superscripts/minus to .notdef.
+        notdef = bytes(loaded.getmask("\u0378"))
+        if all(bytes(loaded.getmask(ch)) != notdef for ch in ("\u2082", "\u2083", "\u00b9", "\u2212")):
+            return loaded
+    return fallback or ImageFont.load_default(size)
 
 
 def _draw_molecule(canon, size):
@@ -231,7 +279,7 @@ def _exit(point, u, box):
 
 
 def _box_distance(box, point):
-    return math.hypot(max(box[0] - point[0], 0, point[0] - box[2]), max(box[1] - point[1], 0, point[1] - box[3]))
+    return _box_gap(box, (*point, *point))
 
 
 def _away(prepared, pix, idx):
@@ -282,7 +330,7 @@ def _place_labels(image, prepared, pix, bl, notes, font):
     crowding = {i: sum(math.dist(pix[i], p) < 1.6 * bl for p in pix) for i in notes}
     placed, leaders = [], []
     for idx in sorted(notes, key=lambda i: (-crowding[i], -len(notes[i]), i)):
-        text = notes[idx].replace(" (", "\n(")  # 13C on a second line
+        text = notes[idx]
         x0, y0, x1, y1 = draw.multiline_textbbox((0, 0), text, font=font, spacing=1, align="center")
         w, h = x1 - x0, y1 - y0
         anchor = symbols.get(idx, (*pix[idx], *pix[idx]))  # drawn symbol box, or the bare carbon position
@@ -334,18 +382,16 @@ def _place_labels(image, prepared, pix, bl, notes, font):
 
 
 def draw_shift_structures(molecule, panels, path, *, layout=None, size=(520, 420)):
-    """molecule: RDKit Mol with explicit H (structure.sdf order; indices = shifts.csv atom_index).
-    panels: list of (title, shifts) with shifts = {atom_index: ppm} for any subset of H and C atoms
-            (H atom indices carry 1H shifts, C atom indices carry 13C shifts; missing atoms stay unlabelled).
-    layout: optional 2D RDKit Mol (e.g. read from a MOL file used for an experimental figure) whose
-            orientation the drawing should follow; if it doesn't match the structure, fall back to the
-            default depiction and return a warning.
-    Writes one PNG at `path` with one panel per entry (side by side / grid). Returns warnings."""
+    """Write one PNG at ``path`` with side-by-side/grid panels of ``molecule`` (explicit-H RDKit Mol).
+
+    ``panels`` is a list of ``(title, shifts)`` with ``shifts = {atom_index: ppm_or_str}`` for H/C
+    atoms (strings such as ``'3.85?'`` mark tentative shifts). Optional 2D ``layout`` sets orientation.
+    Returns any warning strings."""
     from PIL import Image, ImageDraw
     if not panels:
         raise ValueError("Supply at least one (title, shifts) panel.")
-    canon, source, parsed, mapping = _drawing_molecule(molecule)
-    warnings = _depict(canon, parsed, mapping, layout)
+    canon, source = _drawing_molecule(molecule)
+    warnings = _depict(canon, layout)
     to_canon = {s: k for k, s in enumerate(source)}
     base, prepared, pix, bl = _draw_molecule(canon, size)
     width, height = base.size
@@ -356,7 +402,7 @@ def draw_shift_structures(molecule, panels, path, *, layout=None, size=(520, 420
                          or molecule.GetAtomWithIdx(i).GetAtomicNum() not in (1, 6))
         if skipped:
             warnings.append(f"{title}: atom indices {skipped} are not H or C atoms of the structure; not drawn.")
-        notes = shift_labels(molecule, {i: v for i, v in shifts.items() if i not in skipped})
+        notes = shift_labels(molecule, {i: v for i, v in shifts.items() if i not in skipped}, sep="\n")
         image = Image.new("RGB", (width, height + TITLE_HEIGHT), "white")
         image.paste(_place_labels(base.copy(), prepared, pix, bl, {to_canon[i]: t for i, t in notes.items()}, font),
                     (0, TITLE_HEIGHT))
