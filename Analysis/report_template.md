@@ -68,13 +68,15 @@ repeats >1 day apart. Choose an appropriate common area-based scale. -->
 
 ## 3. Assignments and structural evidence
 
-[Insert RDKit 2D structures with matching group/atom labels, actual peak shifts, and evidence. Show tentative unknown peak-to-atom assignments on the drawing itself and mark them tentative. Draw supported fragments where a full structure is unavailable.]
+[Insert RDKit 2D structures with matching group/atom labels, actual peak shifts, and evidence (`nmrtoolkit.structure_figure.draw_shift_structures`, loading `structure.sdf` with `removeHs=False` so measured and predicted panels share atom indices and layout). Show tentative peak-to-atom assignments on the drawing with `?` (e.g. `"3.85?"`). Draw supported fragments where a full structure is unavailable.]
 
 | Species / group | δH, multiplicity, J / Hz | δC | Observed / expected H or marker amounts | Evidence / reference |
 |---|---|---|---|---|
 | [same label as drawing] | [two-decimal shift; one-decimal J] | [one decimal] | [integral / amount] | [correlation / reference] |
 
 [Explain important matches, contradictions, and discriminating alternatives. Identify evidence transferred from other experiments. Include annotated 2D spectra where available.]
+
+[For proposed structures, name the predictor and solvent, link its output, and compare diagnostic shifts with the measured spectrum and 2D correlations.]
 
 <!-- New identities need structures and integration/literature comparisons.
 Give species >5% of the largest interesting species detailed attention; name the

@@ -3,7 +3,6 @@
 /*
 !/.gitignore
 !/.gitattributes
-!/AGENTS.md
 !/README.md
 !/pyproject.toml
 !/requirements-lock.txt
@@ -15,6 +14,7 @@
 
 # Python environments and generated caches, anywhere in the repository.
 .venv/
+/Scripts/shift_engines/local/
 __pycache__/
 .pytest_cache/
 pytest_cache/
@@ -28,6 +28,11 @@ dist/
 .env
 .env.*
 APIKey.txt
+
+# Agent instructions and helpers stay local.
+/AGENTS.md
+/Docs/DEVELOPMENT.md
+/Scripts/ask_codex.py
 
 # Project-specific validation, retrieved records, and downloaded references.
 /Docs/nmrtoolkit/HSQC_VALIDATION.md
