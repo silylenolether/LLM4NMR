@@ -88,7 +88,8 @@ loads the engine once across many candidates. [Setup, controls, and output guide
 | `AGENTS.md` | Analysis, validation, and reporting conventions. |
 
 Git tracks the shared tools, tests, configuration, and documentation. Research
-data, local resources, reaction analyses, and the shared NMR reference remain local.
+data, local resources, reaction analyses, the shared NMR reference, and the agent
+instructions (`AGENTS.md`) remain local.
 
 See the [NMR toolkit](Scripts/nmrtoolkit/README.md) and
 [Signals client](Scripts/SignalsAPI/README.md) documentation for usage and details.

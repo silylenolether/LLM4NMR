@@ -3,7 +3,6 @@
 /*
 !/.gitignore
 !/.gitattributes
-!/AGENTS.md
 !/README.md
 !/pyproject.toml
 !/requirements-lock.txt
@@ -29,6 +28,11 @@ dist/
 .env
 .env.*
 APIKey.txt
+
+# Agent instructions and helpers stay local.
+/AGENTS.md
+/Docs/DEVELOPMENT.md
+/Scripts/ask_codex.py
 
 # Project-specific validation, retrieved records, and downloaded references.
 /Docs/nmrtoolkit/HSQC_VALIDATION.md
