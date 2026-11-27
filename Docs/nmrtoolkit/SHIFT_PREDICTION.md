@@ -58,4 +58,4 @@ Use a fresh `--out` directory per call:
 | `cascade` | Dominant-conformer GPR 1.96σ half-width (`conformer_sd_ppm` gives ensemble spread separately). | `high` / `moderate` / `low` (`low` is common even on ordinary aliphatics). |
 | `magnet` | — | — |
 
-Treat inter-engine differences and conformer spread alongside measured couplings and 2D correlations; predict exchangeable tautomers or protonation states as separate candidates. [Method references](../../README.md#predict-shifts-from-a-proposed-structure)
+Treat inter-engine differences and conformer spread alongside measured couplings and 2D correlations; predict exchangeable tautomers or protonation states as separate candidates. [Method references](../../README.md#references)

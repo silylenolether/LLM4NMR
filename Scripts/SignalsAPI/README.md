@@ -4,7 +4,7 @@ Use this package to bring experiment records into a reaction's analysis folder. 
 
 ## Environment and credentials
 
-Follow the [repository setup instructions](../../README.md) first. The project
+Complete the [toolkit environment setup](../nmrtoolkit/README.md#environment-and-verification) first. The project
 installation includes `SignalsAPI` and the HTML rendering libraries
 `beautifulsoup4` and `markdownify`. From the repository root on Windows, run
 the offline tests using the project environment:
