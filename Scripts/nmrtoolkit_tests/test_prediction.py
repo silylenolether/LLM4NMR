@@ -1,6 +1,7 @@
 import csv
 import json
 import sys
+import time
 
 import pytest
 
@@ -16,8 +17,8 @@ def fake_worker(monkeypatch, responder):
     """Patch prediction.run_worker once and record (engine, request) calls."""
     calls = []
 
-    def _run(engine, script, request, workdir, executable=None):
-        calls.append((engine, dict(request)))
+    def _run(engine, script, request, workdir, executable=None, timeout_s=None):
+        calls.append((engine, dict(request, executable=executable, timeout_s=timeout_s)))
         return {"results": [responder(engine, s, request) for s in request["molecules"]]}
 
     monkeypatch.setattr(prediction, "run_worker", _run)
@@ -43,6 +44,47 @@ def test_worker_removes_scratch_and_keeps_failure_diagnostic(tmp_path):
     with pytest.raises(RuntimeError, match="invalid JSON"):
         run_worker("test", script, {"fail": False, "bad_json": True}, out, sys.executable)
     assert "not-json" in (out / "error.log").read_text(encoding="utf-8")
+
+
+def test_worker_deadline_kills_a_stalled_engine(tmp_path):
+    script = tmp_path / "stalled_worker.py"
+    script.write_text("import sys, time\nsys.stderr.write('embedding...\\n'); sys.stderr.flush()\ntime.sleep(60)\n")
+    out = tmp_path / "engine"
+    with pytest.raises(RuntimeError, match=r"exceeded its 3 s deadline for 2 structure\(s\) x 3 conformer\(s\)"):
+        run_worker("test", script, {"molecules": ["C", "CC"], "conformers": 3}, out, sys.executable, timeout_s=3)
+    log = (out / "error.log").read_text(encoding="utf-8")
+    assert "Timeout reported after" in log and "embedding..." in log
+
+    # A request far larger than a pipe buffer, sent to a worker that stalls before reading it.
+    big = {"molecules": ["C" * 64] * 60000, "conformers": 1}
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match="deadline"):
+        run_worker("test", script, big, tmp_path / "big", sys.executable, timeout_s=0.5)
+    assert time.monotonic() - start < 10
+
+
+def test_worker_interpreter_explicit_paths_never_fall_back_to_path(tmp_path, monkeypatch):
+    from nmrtoolkit import prediction_worker
+    monkeypatch.setattr(prediction_worker.shutil, "which", lambda name: sys.executable)
+    script = tmp_path / "ok_worker.py"
+    script.write_text("print('{}')\n")
+    explicit_paths = ["./missing-python.exe", str(tmp_path / "missing-python.exe"), tmp_path / "missing.exe"]
+    if sys.platform == "win32":
+        explicit_paths.append(".\\missing-python.exe")
+    for explicit in explicit_paths:
+        with pytest.raises(FileNotFoundError, match="missing"):
+            run_worker("test", script, {}, tmp_path / "w", explicit)
+    assert run_worker("test", script, {}, tmp_path / "w", "python-on-path") == {}  # bare name uses PATH
+
+
+def test_cascade_readout_follows_upstream_single_carbon_repeat():
+    from nmrtoolkit.predict_cascade import _per_carbon
+
+    assert _per_carbon([[0.4], [0.4]], 1).tolist() == [0.4]  # Repeat layer doubles a lone target carbon
+    assert _per_carbon([0.1, 0.2], 2).tolist() == [0.1, 0.2]
+    for output, count in (([0.4], 1), ([0.4, 0.5], 1), ([0.4] * 3, 1), ([0.1, 0.2, 0.3], 2), ([0.1], 2)):
+        with pytest.raises(ValueError, match="outputs for"):
+            _per_carbon(output, count)
 
 
 @pytest.mark.parametrize("smiles,error", [
@@ -73,11 +115,26 @@ def test_single_stereocenter_and_cages_pass_preflight():
     assert any("enantiomer" in w for w in norbornanone_warnings)
 
 
-def test_multi_engine_submission_is_rejected(tmp_path, capsys):
+def test_cli_takes_one_engine_and_its_interpreter_and_deadline(tmp_path, monkeypatch):
     dest = tmp_path / "multi"
-    assert main(["predict", "--smiles", "CCO", "--engines", "csp5", "cascade", "--out", str(dest)]) == 2
-    assert "one predictor per call" in capsys.readouterr().err
-    assert not dest.exists()
+    with pytest.raises(SystemExit) as rejected:
+        main(["predict", "--smiles", "CCO", "--engine", "csp5", "cascade", "--out", str(dest)])
+    assert rejected.value.code == 2 and not dest.exists()
+
+    calls = fake_worker(monkeypatch, lambda engine, s, req: {"shifts": [{"nucleus": "13C", "atom_index": 0,
+                                                                          "shift_ppm": 1.0}]})
+    python = tmp_path / "engine-python.exe"
+    assert main(["predict", "--smiles", "C", "--engine", "magnet", "--engine-python", str(python),
+                 "--conformers", "4", "--no-plot", "--out", str(tmp_path / "default")]) == 0
+    assert main(["predict", "--smiles", "C", "--engine", "csp5", "--worker-timeout-seconds", "45",
+                 "--no-plot", "--out", str(tmp_path / "override")]) == 0
+    assert [(e, r["executable"], r["timeout_s"]) for e, r in calls] == [
+        ("magnet", str(python), prediction.WORKER_STARTUP_S + 4 * prediction.predict_magnet.TIMEOUT_PER_CONFORMER_S),
+        ("csp5", None, 45.0)]
+    for bad in ("0", "nan"):
+        assert main(["predict", "--smiles", "C", "--worker-timeout-seconds", bad,
+                     "--out", str(tmp_path / "bad_deadline")]) == 2
+    assert not (tmp_path / "bad_deadline").exists()
 
 
 def test_forward_cli_groups_rotating_methyl_and_preserves_other_h(tmp_path, monkeypatch):
@@ -151,8 +208,9 @@ def test_batch_loads_engine_once_isolates_bad_candidates_and_checks_names(tmp_pa
     dest = tmp_path / "batch"
     assert main(["predict", "--batch", str(table), "--engine", "magnet", "--no-plot", "--out", str(dest)]) == 2
     assert "Failures for methanol, broken;" in capsys.readouterr().err  # silane only skips MagNET
-    assert calls == [("magnet", {"molecules": ["C", "CO"], "solvent": "cdcl3",
-                                 "conformers": 10, "temperature_k": 298.15})]
+    assert calls == [("magnet", {"molecules": ["C", "CO"], "solvent": "cdcl3", "conformers": 10,
+                                 "temperature_k": 298.15, "executable": None,
+                                 "timeout_s": prediction.WORKER_STARTUP_S + 2 * 10 * 180})]
     summary = {c["name"]: c for c in json.loads((dest / "batch.json").read_text())["candidates"]}
     assert summary["methane"]["engines"] == {"magnet": "complete"}
     assert summary["methanol"]["engines"] == {"magnet": "failed"}
@@ -208,7 +266,7 @@ def test_structure_file_and_engine_failure_recording(tmp_path, monkeypatch, caps
     source = tmp_path / "carbon.mol"
     Chem.MolToMolFile(Chem.MolFromSmiles("C"), str(source))
 
-    def fail_worker(engine, script, request, workdir, executable=None):
+    def fail_worker(engine, script, request, workdir, executable=None, timeout_s=None):
         raise RuntimeError("engine unavailable")
 
     monkeypatch.setattr(prediction, "run_worker", fail_worker)
@@ -228,6 +286,10 @@ def test_default_conformers_and_temperature_reach_each_engine(tmp_path, monkeypa
         assert (dest / "positions.csv").is_file() and not (dest / "structure_shifts.png").exists()
     assert [(e, r["conformers"], r["temperature_k"]) for e, r in calls] == [
         ("csp5", 10, 310.0), ("cascade", 10, 310.0), ("magnet", 10, 310.0)]
+
+    prediction.run_prediction(smiles="C", engine="csp5", conformers=None, temperature_k=None, plot=False,
+                              output=tmp_path / "api_defaults")
+    assert (calls[-1][1]["conformers"], calls[-1][1]["temperature_k"]) == (10, 298.15)
 
     invalid = tmp_path / "invalid"
     assert main(["predict", "--smiles", "C", "--temperature-k", "nan", "--out", str(invalid)]) == 2

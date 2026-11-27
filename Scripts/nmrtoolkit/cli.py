@@ -8,7 +8,7 @@ import sys
 import numpy as np
 from ._common import known_keys
 from .models import Spectrum1D, Spectrum2D
-from .prediction import ENGINES, run_prediction
+from .prediction import DEFAULT_CONFORMERS, DEFAULT_TEMPERATURE_K, ENGINES, WORKER_STARTUP_S, run_prediction
 from .storage import read_json, write_json, save_spectrum, load_spectrum, versions
 
 RECIPE_KEYS = {"source", "mode", "processing", "sample", "plot_options", "plot_regions", "annotations",
@@ -168,21 +168,24 @@ def build_parser():
     source.add_argument("--smiles", help="Isomeric SMILES for one molecule")
     source.add_argument("--structure", type=Path, help="A single-molecule .mol or .sdf file")
     source.add_argument("--batch", type=Path,
-                        help="CSV of candidates (name, smiles or structure, optional layout); engines load once")
+                        help="CSV of candidates (name, smiles or structure, optional layout); the engine loads once")
     p.add_argument("--layout", type=Path, help="2D .mol/.sdf whose orientation the structure figure follows")
-    p.add_argument("--engine", "--engines", dest="engines", nargs="+", choices=ENGINES, default=["csp5"],
-                   help="Single predictor to run (default: csp5; submit engines separately)")
+    p.add_argument("--engine", choices=ENGINES, default="csp5",
+                   help="Predictor to run (default: csp5); submit each engine as its own call")
+    p.add_argument("--engine-python",
+                   help="Python executable of the selected engine's environment (a path, or a command on PATH)")
     p.add_argument("--solvent", default="cdcl3", help="Requested solvent (default: cdcl3)")
-    p.add_argument("--conformers", type=int, default=10,
-                   help="Starting conformer count (default: 10; adjust for rigidity or flexibility)")
-    p.add_argument("--temperature-k", type=float, default=298.15,
-                   help="Conformer Boltzmann-weighting temperature in kelvin (default: 298.15)")
+    p.add_argument("--conformers", type=int, default=DEFAULT_CONFORMERS,
+                   help=f"Starting conformer count (default: {DEFAULT_CONFORMERS}; adjust for rigidity or flexibility)")
+    p.add_argument("--temperature-k", type=float, default=DEFAULT_TEMPERATURE_K,
+                   help=f"Conformer Boltzmann-weighting temperature in kelvin (default: {DEFAULT_TEMPERATURE_K})")
+    p.add_argument("--worker-timeout-seconds", type=float,
+                   help=f"Wall-clock deadline for the engine worker (default: {WORKER_STARTUP_S} s plus "
+                        "structures x conformers x the engine's per-conformer allowance)")
     p.add_argument("--no-plot", action="store_true",
                    help="Save machine-readable results without the shift-labelled structure figure")
     p.add_argument("--correlations", action="store_true",
                    help="Also write predicted HSQC (1-bond) and HMBC (2-3-bond) H-C tables")
-    for engine, name in ENGINES.items():
-        p.add_argument(f"--{engine}-python", help=f"Python executable in the {name} inference environment")
     p.add_argument("--out", type=Path, required=True, help="New output directory")
     p = sub.add_parser("process", help="Process a JSON recipe into a new run directory")
     p.add_argument("--recipe", type=Path, required=True)
@@ -223,11 +226,11 @@ def main(argv=None):
         elif args.command == "process":
             print(run_processing(args.recipe, args.out, args.run))
         elif args.command == "predict":
-            dest = run_prediction(smiles=args.smiles, structure=args.structure, batch=args.batch, engines=args.engines,
+            dest = run_prediction(smiles=args.smiles, structure=args.structure, batch=args.batch, engine=args.engine,
                                   solvent=args.solvent, conformers=args.conformers, temperature_k=args.temperature_k,
                                   plot=not args.no_plot, correlations=args.correlations, layout=args.layout,
-                                  output=args.out,
-                                  executables={engine: getattr(args, f"{engine}_python") for engine in args.engines})
+                                  output=args.out, executable=args.engine_python,
+                                  worker_timeout_s=args.worker_timeout_seconds)
             print(dest)
         elif args.command == "measure":
             print(run_measurement(args.spectrum, args.recipe, args.out))

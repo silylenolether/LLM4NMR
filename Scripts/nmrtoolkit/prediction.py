@@ -15,6 +15,7 @@ ENGINES = {key: adapter.NAME for key, adapter in ADAPTERS.items()}
 NUCLEI = {1: "1H", 6: "13C"}
 DEFAULT_CONFORMERS = 10
 DEFAULT_TEMPERATURE_K = 298.15
+WORKER_STARTUP_S = 300  # interpreter, library and weight loading allowance in the worker deadline
 CONFIDENCE_RANK = {"high": 0, "moderate": 1, "low": 2}
 WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 SOLVENT_ALIASES = {
@@ -238,33 +239,32 @@ def _correlations(rows, molecule):
     distance = Chem.GetDistanceMatrix(molecule)
     carbons = [a for a in molecule.GetAtoms() if a.GetAtomicNum() == 6]
     hsqc, hmbc = [], []
-    for engine in dict.fromkeys(row["engine"] for row in rows):
-        by_atom = {row["atom_index"]: row for row in rows if row["engine"] == engine}
-        has_h = any(r["nucleus"] == "1H" for r in by_atom.values())
-        groups = {}
-        for atom in molecule.GetAtoms():
-            if atom.GetAtomicNum() == 1 and atom.GetDegree() == 1:
-                if has_h:
-                    methyl = _methyl_parent(atom)
-                    key = ("H", atom.GetIdx()) if methyl is None else ("C", methyl)
-                else:  # 13C-only engines have no per-H shifts; avoid duplicate blank-1H CH2/NH2 rows.
-                    key = ("P", atom.GetNeighbors()[0].GetIdx())
-                groups.setdefault(key, []).append(atom.GetIdx())
-        for members in groups.values():
-            h = _center([by_atom[i] for i in members]) if all(i in by_atom for i in members) else None
-            parent = molecule.GetAtomWithIdx(members[0]).GetNeighbors()[0]
-            for carbon in carbons:
-                bonds, c = int(distance[members[0], carbon.GetIdx()]), by_atom.get(carbon.GetIdx())
-                if bonds > 3 or c is None:
-                    continue
-                n_h = sum(n.GetAtomicNum() == 1 for n in carbon.GetNeighbors())
-                row = {"engine": engine, "h_atoms": " ".join(map(str, members)),
-                       "h_attached_to": f"{parent.GetSymbol()}{parent.GetIdx()}",
-                       "shift_h_ppm": h and h["shift_ppm"], "uncertainty_h_ppm": h and h["uncertainty_ppm"],
-                       "c_atom": carbon.GetIdx(), "c_type": "C" + (f"H{n_h}" if n_h > 1 else "H" * n_h),
-                       "shift_c_ppm": c["shift_ppm"], "uncertainty_c_ppm": c["uncertainty_ppm"],
-                       "confidence_c": c["confidence"]}
-                (hsqc if bonds == 1 else hmbc).append(row if bonds == 1 else {**row, "bonds": bonds})
+    by_atom = {row["atom_index"]: row for row in rows}
+    has_h = any(r["nucleus"] == "1H" for r in rows)
+    groups = {}
+    for atom in molecule.GetAtoms():
+        if atom.GetAtomicNum() == 1 and atom.GetDegree() == 1:
+            if has_h:
+                methyl = _methyl_parent(atom)
+                key = ("H", atom.GetIdx()) if methyl is None else ("C", methyl)
+            else:  # 13C-only engines have no per-H shifts; avoid duplicate blank-1H CH2/NH2 rows.
+                key = ("P", atom.GetNeighbors()[0].GetIdx())
+            groups.setdefault(key, []).append(atom.GetIdx())
+    for members in groups.values():
+        h = _center([by_atom[i] for i in members]) if all(i in by_atom for i in members) else None
+        parent = molecule.GetAtomWithIdx(members[0]).GetNeighbors()[0]
+        for carbon in carbons:
+            bonds, c = int(distance[members[0], carbon.GetIdx()]), by_atom.get(carbon.GetIdx())
+            if bonds > 3 or c is None:
+                continue
+            n_h = sum(n.GetAtomicNum() == 1 for n in carbon.GetNeighbors())
+            row = {"engine": c["engine"], "h_atoms": " ".join(map(str, members)),
+                   "h_attached_to": f"{parent.GetSymbol()}{parent.GetIdx()}",
+                   "shift_h_ppm": h and h["shift_ppm"], "uncertainty_h_ppm": h and h["uncertainty_ppm"],
+                   "c_atom": carbon.GetIdx(), "c_type": "C" + (f"H{n_h}" if n_h > 1 else "H" * n_h),
+                   "shift_c_ppm": c["shift_ppm"], "uncertainty_c_ppm": c["uncertainty_ppm"],
+                   "confidence_c": c["confidence"]}
+            (hsqc if bonds == 1 else hmbc).append(row if bonds == 1 else {**row, "bonds": bonds})
     return hsqc, hmbc
 
 
@@ -330,7 +330,7 @@ def _record(item, engine, result, seconds, batch_size):
         rows, centers = _positions(engine, result, item["molecule"])
         (item["dest"] / engine).mkdir(exist_ok=True)
         write_json(item["dest"] / engine / "prediction.json", result)
-        item["by_engine"][engine] = (rows, centers)
+        item["rows"], item["centers"] = rows, centers
         item["info"]["engines"][engine] = {"status": "complete", "seconds": seconds, "batch_size": batch_size,
                                            "atom_count": len(rows), "warnings": result.get("warnings", []),
                                            "details": f"{engine}/prediction.json"}
@@ -340,10 +340,10 @@ def _record(item, engine, result, seconds, batch_size):
 
 
 def _write_outputs(item, engine, plot, correlations):
-    by_engine, dest, info = item["by_engine"], item["dest"], item["info"]
+    dest, info = item["dest"], item["info"]
     try:
-        if engine in by_engine:
-            rows, centers = by_engine[engine]
+        if item.get("rows"):
+            rows, centers = item["rows"], item["centers"]
             _write_csv(dest / "shifts.csv", rows)
             _write_csv(dest / "positions.csv", centers)
             if correlations:
@@ -365,33 +365,27 @@ def _write_outputs(item, engine, plot, correlations):
     write_json(dest / "run.json", info)
 
 
-def run_prediction(*, smiles=None, structure=None, batch=None, engine="csp5", engines=None, solvent="cdcl3",
+def run_prediction(*, smiles=None, structure=None, batch=None, engine="csp5", solvent="cdcl3",
                    conformers=DEFAULT_CONFORMERS, temperature_k=DEFAULT_TEMPERATURE_K, plot=True,
-                   correlations=False, layout=None, output, executable=None, executables=None):
+                   correlations=False, layout=None, output, executable=None, worker_timeout_s=None):
     """Write a new run directory for one engine.
 
     `batch` is a CSV of candidates; each gets its own subfolder, and the engine's interpreter,
-    libraries and weights load once for the whole batch."""
-    if engines is not None:
-        selected = [engines] if isinstance(engines, str) else list(engines)
-        if len(selected) != 1:
-            raise ValueError("Submit one predictor per call (for example --engine csp5) so faster results "
-                             "are available without waiting on slower engines.")
-        engine = selected[0]
+    libraries and weights load once for the whole batch. `executable` overrides the engine's Python.
+    `worker_timeout_s` is the worker's wall-clock deadline; by default it scales with the workload."""
     if engine not in ADAPTERS:
         raise ValueError(f"Select one engine from {', '.join(ADAPTERS)}.")
-    if conformers is None:
-        conformers = DEFAULT_CONFORMERS
-    if isinstance(conformers, bool) or conformers < 1:
+    conformers = DEFAULT_CONFORMERS if conformers is None else conformers
+    temperature_k = DEFAULT_TEMPERATURE_K if temperature_k is None else temperature_k
+    if isinstance(conformers, bool) or not isinstance(conformers, int) or conformers < 1:
         raise ValueError("Specify a positive conformer count.")
-    if temperature_k is None:
-        temperature_k = DEFAULT_TEMPERATURE_K
     if not math.isfinite(temperature_k) or temperature_k <= 0:
         raise ValueError("Conformer weighting temperature must be a positive finite value in kelvin.")
+    if worker_timeout_s is not None and (not math.isfinite(worker_timeout_s) or worker_timeout_s <= 0):
+        raise ValueError("The worker timeout must be a positive finite number of seconds.")
     if batch is not None and layout is not None:
         raise ValueError("Specify per-candidate layouts in the batch CSV 'layout' column rather than --layout.")
     solvent_norm = _normalize_solvent(solvent)
-    exe = executable or (executables or {}).get(engine)
     root = Path(output).resolve()
     items = [{"name": None, "smiles": smiles, "structure": structure, "layout": layout, "dest": root}] \
         if batch is None else _read_batch(batch, root)
@@ -409,7 +403,7 @@ def run_prediction(*, smiles=None, structure=None, batch=None, engine="csp5", en
             continue
         if skip_reason:
             warnings.append(f"{engine} skipped: {skip_reason}")
-        item.update(molecule=molecule, molblock=molblock, skipped=bool(skip_reason), by_engine={}, errors=[], info={
+        item.update(molecule=molecule, molblock=molblock, skipped=bool(skip_reason), errors=[], info={
             "name": item["name"], "smiles": canonical,
             "input": item["smiles"] if item["structure"] is None else str(Path(item["structure"]).resolve()),
             "atom_indices": "Zero-based positions in structure.sdf, including explicit hydrogens.",
@@ -428,11 +422,14 @@ def run_prediction(*, smiles=None, structure=None, batch=None, engine="csp5", en
         item["dest"].mkdir(exist_ok=True)
         (item["dest"] / "structure.sdf").write_text(item["molblock"] + "$$$$\n", encoding="utf-8")
     workdir = root if batch is None else root / "_workers" / engine
+    if worker_timeout_s is None:
+        worker_timeout_s = WORKER_STARTUP_S + len(members) * conformers * ADAPTERS[engine].TIMEOUT_PER_CONFORMER_S
     start = monotonic()
     try:
         request = {"molecules": [item["info"]["smiles"] for item in members],
                    "solvent": solvent_norm, "conformers": conformers, "temperature_k": temperature_k}
-        results = run_worker(engine, ADAPTERS[engine].__file__, request, workdir, exe)["results"]
+        results = run_worker(engine, ADAPTERS[engine].__file__, request, workdir, executable,
+                             timeout_s=worker_timeout_s)["results"]
         if len(results) != len(members):
             raise ValueError(f"{engine} returned {len(results)} results for {len(members)} structures.")
         seconds = round(monotonic() - start, 2)

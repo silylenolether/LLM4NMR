@@ -11,6 +11,8 @@ NUCLEI = (1, 6)
 NEUTRAL_ONLY = False
 REQUIRES_MMFF = False
 SOLVENTS = None
+# Worker deadline allowance; worst case is 5 embedding attempts x 5 s per conformer (typical < 1 s).
+TIMEOUT_PER_CONFORMER_S = 30
 ENERGY_WINDOW_KCAL = 8.0
 R_KCAL = 0.00198720426
 
@@ -94,13 +96,13 @@ def _conformers(smiles, count, temperature_k):
     return mol, [Chem.Mol(mol, confId=cid) for _, cid in kept], weights, ensemble, len(converged), method
 
 
-def _checked_matrix(result, nucleus, atoms, mapped, n_conf, columns=("shift_ppm",)):
+def _checked_matrix(result, nucleus, atoms, n_conf, columns=("shift_ppm",)):
+    """Atom x conformer arrays. `predict_mols` indexes atoms on the Mol objects passed in, so a complete
+    atom set per conformer is the remaining check."""
     import numpy as np
 
     if result.failures or len(result.molecule_records) != n_conf:
         raise RuntimeError(f"{nucleus}: {result.failures or 'incomplete conformer records'}")
-    if any(_mapped_structure(rec.mol) != mapped for rec in result.molecule_records):
-        raise ValueError(f"CSP5 atom numbering differs from the input for {nucleus}.")
     df = result.predictions
     matrices = {}
     for col in columns:
@@ -122,7 +124,6 @@ def _run_in_engine(smiles, solvent, conformers, temperature_k=298.15):
 
     torch.set_num_threads(min(4, torch.get_num_threads()))
     molecule, conf_mols, weights, ensemble, n_converged, energy_method = _conformers(smiles, conformers, temperature_k)
-    mapped = _mapped_structure(molecule)
     n_conf = len(conf_mols)
     smiles_batch = [smiles] * n_conf
     shifts, models, quantile_models, states, warnings = [], {}, {}, {}, []
@@ -134,13 +135,13 @@ def _run_in_engine(smiles, solvent, conformers, temperature_k=298.15):
         if not atoms:
             continue
         result = csp5.predict_mols(conf_mols, smiles=smiles_batch, nucleus=nucleus, solvent=solvent, device="cpu")
-        atom_order, values = _checked_matrix(result, nucleus, atoms, mapped, n_conf)["shift_ppm"]
+        atom_order, values = _checked_matrix(result, nucleus, atoms, n_conf)["shift_ppm"]
         means = values @ weights
         spreads = np.sqrt(np.maximum(((values - means[:, None]) ** 2) @ weights, 0.0))
         try:
             quantiles = csp5.predict_mols(conf_mols, smiles=smiles_batch, nucleus=nucleus,
                                           model_name=f"CSP5q-{nucleus}", solvent=solvent, device="cpu")
-            qmat = _checked_matrix(quantiles, nucleus, atoms, mapped, n_conf,
+            qmat = _checked_matrix(quantiles, nucleus, atoms, n_conf,
                                    columns=("shift_ppm", "shift_std_ppm", "shift_q02_ppm", "shift_q03_ppm",
                                             "shift_q97_ppm", "shift_q98_ppm"))
             q_med = qmat["shift_ppm"][1]
@@ -181,7 +182,7 @@ def _run_in_engine(smiles, solvent, conformers, temperature_k=298.15):
                 "energy_method": energy_method, "device": "cpu", "random_seed": 42, "temperature_K": temperature_k,
                 "ensemble": ensemble, "ff_max_iters": 2000, "energy_window_kcal_mol": ENERGY_WINDOW_KCAL,
                 "atom_index_convention": "Zero-based index in Chem.AddHs(Chem.MolFromSmiles(smiles)); atom map = index + 1",
-                "mapped_smiles_explicit_h": mapped, "shifts": shifts, "warnings": list(dict.fromkeys(warnings))}
+                "mapped_smiles_explicit_h": _mapped_structure(molecule), "shifts": shifts, "warnings": list(dict.fromkeys(warnings))}
     if quantile_models:
         response["uncertainty"] = {"models": quantile_models, "definition": (
             "uncertainty_ppm = 1.96 x shift_std_ppm of the CSP5q model, a Gaussian-equivalent core half-width "

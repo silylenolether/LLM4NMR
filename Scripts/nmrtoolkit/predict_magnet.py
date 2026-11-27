@@ -9,6 +9,10 @@ ELEMENTS = {"H", "C", "N", "O", "F", "Cl", "S"}
 NUCLEI = (1, 6)
 NEUTRAL_ONLY = True
 REQUIRES_MMFF = True
+# Worker deadline allowance: ~45 s per conformer (AIMNet2 relaxation + MagNET passes), doubled for the
+# per-candidate fallback that repeats MagNET after a failed shared pass, and doubled again for slower or
+# busy machines.
+TIMEOUT_PER_CONFORMER_S = 180
 SOLVENTS = {
     "cdcl3": "chloroform", "cd2cl2": "dichloromethane", "c6d6": "benzene",
     "cd3cn": "acetonitrile", "cd3od": "methanol", "d2o": "water",
@@ -141,6 +145,7 @@ def _relax(smiles, conformers, base):
         raise ValueError("Candidate needs at least one starting geometry and MMFF parameters.")
     settings = AllChem.ETKDGv3()
     settings.randomSeed = 42
+    settings.timeout = 5  # seconds per embedding; RDKit 2025.03 in this environment
     ids = [int(cid) for cid in AllChem.EmbedMultipleConfs(mol, numConfs=conformers, params=settings) if cid >= 0]
     if not ids:
         raise ValueError("3D embedding yielded no conformers.")

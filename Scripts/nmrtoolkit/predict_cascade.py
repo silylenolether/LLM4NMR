@@ -22,6 +22,9 @@ NUCLEI = (6,)
 NEUTRAL_ONLY = True
 REQUIRES_MMFF = True
 SOLVENTS = None
+# Worker deadline allowance (typical ~1-2 s per conformer). The pinned RDKit 2023.09 has no per-embedding
+# timeout, so the worker deadline is the bound on a stalled embedding.
+TIMEOUT_PER_CONFORMER_S = 30
 R_KCAL = 0.00198720426
 
 
@@ -69,6 +72,23 @@ def _conformers(smiles, count, temperature_k):
     return mol, ensemble, len(candidates)
 
 
+def _per_carbon(output, count):
+    """One value per target carbon from a single-graph forward pass.
+
+    The pinned upstream `modules/repeat.py` duplicates the pooled embedding at inference when the only graph
+    in the batch has one target carbon, so that case must return two equal entries; N > 1 carbons return N."""
+    import numpy as np
+    flat = np.asarray(output, dtype=float).ravel()
+    if count == 1:
+        if flat.size != 2 or not np.isclose(flat[0], flat[1]):
+            raise ValueError(f"CASCADE returned {flat.size} outputs for 1 target carbon; the pinned model "
+                             "repeats a lone carbon into two equal entries.")
+        return flat[:1]
+    if flat.size != count:
+        raise ValueError(f"CASCADE returned {flat.size} outputs for {count} target carbons.")
+    return flat
+
+
 @functools.cache
 def _model():
     """Load the pinned preprocessor and network once per worker process."""
@@ -110,12 +130,11 @@ def _evaluate(data):
                    for k in ("node_attributes", "node_coordinates", "edge_indices", "atom_index")}
         tensors["n_pro"] = tf.ragged.constant([[len(indices)]], ragged_rank=1)
         result = model(tensors, training=False)
-        # Upstream modules/repeat.py duplicates single-carbon embeddings to length 2; slice back to len(indices).
-        predictions.append(result.mean().numpy().ravel()[:len(indices)] * 50.484337 + 99.798111)
-        half_widths.append(result.stddev().numpy().ravel()[:len(indices)] * 50.484337 * 1.96)
-    values = np.array(predictions)
-    if values.shape != (len(ensemble), len(indices)) or not np.isfinite(values).all():
-        raise ValueError("CASCADE returned missing or nonfinite shifts.")
+        predictions.append(_per_carbon(result.mean(), len(indices)) * 50.484337 + 99.798111)
+        half_widths.append(_per_carbon(result.stddev(), len(indices)) * 50.484337 * 1.96)
+    values, half_widths = np.array(predictions), np.array(half_widths)
+    if not np.isfinite(values).all():
+        raise ValueError("CASCADE returned nonfinite shifts.")
     if not np.isfinite(half_widths).all():
         raise ValueError("CASCADE returned nonfinite uncertainty estimates.")
     weights = np.array([weight for _, _, weight in ensemble])
