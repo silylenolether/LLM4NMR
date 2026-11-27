@@ -11,14 +11,9 @@ For signed HSQC, add a `phase` block to the processing recipe and calibrate the
 sign against known peaks. See the [processing guide](../../Docs/nmrtoolkit/HSQC_PROCESSING.md)
 and [mathematical and acquisition basis](../../Docs/nmrtoolkit/HSQC_THEORY.md).
 
-For detailed numerical workflows and the division between analysis decisions
-and code, see the [¹H/2D workflow, function guide and code review](../../Docs/nmrtoolkit/PROTON_PROCESSING.md).
-It includes a [worked apodization comparison](../../Docs/nmrtoolkit/PROTON_PROCESSING.md#apodization-comparison-before-selecting-a-recipe)
-before selecting 1D line broadening, with saved trials, noise/width/J/area checks
-and distinct assistant/code responsibilities.
-
-See the [2D workflow section](../../Docs/nmrtoolkit/PROTON_PROCESSING.md#6-typical-2d-workflows-in-this-project)
-for COSY/HSQC/HMBC processing, reference choices, and correlation/strip extraction.
+For agent-facing processing workflows, recipe schemas, and review checks:
+- [1D ¹H processing and measurement](../../Docs/nmrtoolkit/PROTON_PROCESSING.md)
+- [2D COSY, HMBC, legacy HSQC, and correlation extraction](../../Docs/nmrtoolkit/2D_PROCESSING.md)
 
 The lab workspace holds the acquisition files, recipes, validation records
 and viewer states for the experimental examples below. A fresh clone can
