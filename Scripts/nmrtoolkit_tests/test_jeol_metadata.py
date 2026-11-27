@@ -1,10 +1,12 @@
 """Portable checks of raw parameter parsing and the FIR delay calculation."""
 import struct
+import numpy as np
 import pytest
 
 from nmrtoolkit.jeol_metadata import (raw_string_parameters,
                                     fir_group_delay_points,
-                                    digital_filter_metadata)
+                                    digital_filter_metadata,
+                                    fir_correction)
 
 
 def records(endian="<", fields=(("orders", "2 28 73"), ("factors", "4  2"))):
@@ -59,3 +61,29 @@ def test_missing_duplicate_nonstring_and_truncated_parameters_fail():
     struct.pack_into("<I", altered, 8, 3)
     with pytest.raises(ValueError, match="record"):
         raw_string_parameters(altered, header)
+
+
+def test_fir_correction_fractional_and_integer_delays():
+    params = {"digital_filter": "TRUE", "digital_filter_status": "Np"}
+    res = fir_correction(params, {"delay_points": 19.6875})
+    assert res == {"delay_points": 19.6875, "skip": 20, "p1_deg": -112.5}
+    assert fir_correction(params, {"delay_points": 7.0}) == {"delay_points": 7.0, "skip": 7, "p1_deg": 0.0}
+    assert fir_correction(params, {"delay_points": 0}) == {"delay_points": 0.0, "skip": 0, "p1_deg": 0.0}
+
+
+@pytest.mark.parametrize("params,record,match", [
+    ({"digital_filter": "FALSE", "digital_filter_status": "Np"}, {"delay_points": 19.6875}, "active digital_filter"),
+    ({"digital_filter_status": "Np"}, {"delay_points": 19.6875}, "active digital_filter"),
+    ({"digital_filter": "TRUE", "digital_filter_status": "Adjusted"}, {"delay_points": 19.6875}, "audited status Np"),
+    ({"digital_filter": "TRUE"}, {"delay_points": 19.6875}, "audited status Np"),
+    ({"digital_filter": "TRUE", "digital_filter_status": "Np"}, None, "valid raw FIR"),
+    ({"digital_filter": "TRUE", "digital_filter_status": "Np"}, {"error": "missing orders"}, "missing orders"),
+    ({"digital_filter": "TRUE", "digital_filter_status": "Np"}, {}, "finite nonnegative"),
+    ({"digital_filter": "TRUE", "digital_filter_status": "Np"}, {"delay_points": -0.5}, "finite nonnegative"),
+    ({"digital_filter": "TRUE", "digital_filter_status": "Np"}, {"delay_points": np.nan}, "finite nonnegative"),
+    ({"digital_filter": "TRUE", "digital_filter_status": "Np"}, {"delay_points": np.inf}, "finite nonnegative"),
+    ({"digital_filter": "TRUE", "digital_filter_status": "Np"}, {"delay_points": True}, "finite nonnegative"),
+])
+def test_fir_correction_fails_closed(params, record, match):
+    with pytest.raises(ValueError, match=match):
+        fir_correction(params, record)

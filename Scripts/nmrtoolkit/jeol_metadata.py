@@ -6,6 +6,7 @@ their bounded parameter records instead. See Docs/nmrtoolkit/HSQC_THEORY.md for 
 """
 import re
 import struct
+import numpy as np
 
 
 def raw_string_parameters(raw, header, names=("orders", "factors")):
@@ -75,3 +76,27 @@ def digital_filter_metadata(raw, header):
         raise ValueError("JEOL FIR delay requires raw orders and factors metadata")
     return {**fields, "delay_points": fir_group_delay_points(**fields),
             "basis": "Symmetric FIR stage delays divided by downstream decimation factors; excludes acquisition and pulse phase"}
+
+
+def fir_correction(parameters, record):
+    """Validate active JEOL FIR metadata and return skip and carrier-pivoted p1."""
+    if (not isinstance(parameters, dict)
+            or parameters.get("digital_filter") != "TRUE"
+            or parameters.get("digital_filter_status") != "Np"):
+        raise ValueError("Automatic FIR compensation requires active digital_filter=TRUE and audited status Np")
+    if not isinstance(record, dict) or "error" in record:
+        detail = f": {record['error']}" if isinstance(record, dict) and "error" in record else ""
+        raise ValueError(f"Automatic FIR compensation requires valid raw FIR delay metadata{detail}")
+    delay = record.get("delay_points")
+    if (isinstance(delay, (bool, np.bool_))
+            or not isinstance(delay, (int, float, np.number))
+            or not np.isfinite(delay)
+            or delay < 0):
+        raise ValueError("Automatic FIR compensation requires finite nonnegative FIR delay_points")
+    delay = float(delay)
+    skip = int(np.ceil(delay))
+    return {
+        "delay_points": delay,
+        "skip": skip,
+        "p1_deg": float(360.0 * (delay - skip)),
+    }

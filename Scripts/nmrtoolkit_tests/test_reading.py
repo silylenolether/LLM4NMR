@@ -277,3 +277,104 @@ def test_heteronuclear_reader_matches_independently_audited_arrays(raw_name, fix
         else:
             signal = expected["fid"]
         assert np.array_equal(data.signal, signal)
+
+
+def _param_blob(fields=(("orders", "2 28 73"), ("factors", "4  2"))):
+    import struct
+    out = bytearray(struct.pack("<4I", 64, 0, len(fields) - 1, 64 * len(fields)))
+    for name, value in fields:
+        rec = bytearray(64)
+        rec[16:32] = value.encode().ljust(16, b" ")
+        rec[32:36] = struct.pack("<I", 0)
+        rec[36:64] = name.encode().ljust(28, b" ")
+        out.extend(rec)
+    return bytes(out)
+
+
+def test_summary_attaches_digital_filter_across_1d_and_2d_modes(monkeypatch):
+    blob = _param_blob()
+    nx = 16
+    raw_1d = np.zeros((2, nx), dtype=float)
+    dic_1d = {
+        "header": {
+            "title": "Synthetic 1D",
+            "data_dimension_number": 1,
+            "data_points": [nx],
+            "data_format": "one_d",
+            "data_type": "float64",
+            "endian": "little_endian",
+            "data_axis_type": ["complex"],
+            "units": [("none", 1, "second")],
+            "data_offset_start": [0],
+            "data_offset_stop": [nx - 1],
+            "data_length": raw_1d.nbytes,
+            "param_start": 0,
+            "param_length": len(blob),
+        },
+        "parameters": {"x_domain": "Proton"},
+    }
+    monkeypatch.setattr(reading, "parse_jdf", lambda _: (blob, dic_1d))
+    monkeypatch.setattr(reading, "sha256", lambda _: "synthetic_1d")
+    monkeypatch.setattr(jeol, "read_bin_data", lambda d, r: raw_1d.reshape(-1))
+    assert inspect_jdf("synthetic_1d.jdf")["digital_filter"]["delay_points"] == 19.6875
+    assert read_jdf("synthetic_1d.jdf").summary["digital_filter"]["delay_points"] == 19.6875
+
+    # Missing orders/factors records an error dict without aborting inspect_jdf or read_jdf.
+    bad_blob = _param_blob(fields=(("orders", "2 28 73"),))
+    dic_1d["header"]["param_length"] = len(bad_blob)
+    monkeypatch.setattr(reading, "parse_jdf", lambda _: (bad_blob, dic_1d))
+    assert "error" in inspect_jdf("synthetic_1d.jdf")["digital_filter"]
+    assert "error" in read_jdf("synthetic_1d.jdf").summary["digital_filter"]
+
+    # 2D heteronuclear modes also attach digital_filter via _summary.
+    for kind in ("hsqc", "hmbc"):
+        dic_2d, _, times = heteronuclear_input(monkeypatch, kind)
+        raw_2d = times.tobytes() + blob
+        dic_2d["header"].update(param_start=times.nbytes, param_length=len(blob))
+        monkeypatch.setattr(reading, "parse_jdf", lambda _: (raw_2d, dic_2d))
+        assert inspect_jdf("synthetic_2d.jdf")["digital_filter"]["delay_points"] == 19.6875
+        assert read_jdf("synthetic_2d.jdf").summary["digital_filter"]["delay_points"] == 19.6875
+
+
+def test_project_1d_exposes_digital_filter_metadata():
+    path = ROOT / "RawSpectra/CL-000-092426-gammalactone_PROTON-2-1.jdf"
+    if not path.exists():
+        pytest.skip("Project raw spectrum absent")
+    for summary in (inspect_jdf(path), read_jdf(path).summary):
+        assert summary["digital_filter"]["delay_points"] == 19.6875
+
+
+def test_summary_hashes_in_memory_raw_bytes_without_rereading_disk(monkeypatch):
+    import hashlib
+    blob = _param_blob()
+    nx = 16
+    raw_1d = np.zeros((2, nx), dtype=float)
+    dic_1d = {
+        "header": {
+            "title": "Single-read hash",
+            "data_dimension_number": 1,
+            "data_points": [nx],
+            "data_format": "one_d",
+            "data_type": "float64",
+            "endian": "little_endian",
+            "data_axis_type": ["complex"],
+            "units": [("none", 1, "second")],
+            "data_offset_start": [0],
+            "data_offset_stop": [nx - 1],
+            "data_length": raw_1d.nbytes,
+            "param_start": 0,
+            "param_length": len(blob),
+        },
+        "parameters": {"x_domain": "Proton"},
+    }
+    expected_digest = hashlib.sha256(blob).hexdigest()
+    monkeypatch.setattr(reading, "parse_jdf", lambda _: (blob, dic_1d))
+    monkeypatch.setattr(reading, "sha256", lambda _: pytest.fail("sha256(path) must not be called when raw is provided"))
+    monkeypatch.setattr(jeol, "read_bin_data", lambda d, r: raw_1d.reshape(-1))
+    assert inspect_jdf("missing_on_disk.jdf")["source_sha256"] == expected_digest
+    assert read_jdf("missing_on_disk.jdf").summary["source_sha256"] == expected_digest
+    assert reading._summary("missing_on_disk.jdf", dic_1d, raw=blob)["source_sha256"] == expected_digest
+
+    # Fallback to sha256(path) only when raw is omitted.
+    monkeypatch.setattr(reading, "sha256", lambda _: "disk_fallback_digest")
+    assert reading._summary("missing_on_disk.jdf", dic_1d)["source_sha256"] == "disk_fallback_digest"

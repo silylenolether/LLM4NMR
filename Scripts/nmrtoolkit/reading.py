@@ -5,12 +5,14 @@ until it has been checked, and decode listed NUS times independently because
 these are big-endian doubles in the JDF header's declared time units.
 """
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import struct
 import re
 import numpy as np
 from nmrglue.fileio import jeol
 from nmrglue.fileio.bruker import reorder_submatrix
+from .jeol_metadata import digital_filter_metadata
 from .storage import sha256
 
 
@@ -88,7 +90,7 @@ def _mode(h, p):
     return "unsupported", "Acquisition encoding has not been validated; inspect metadata before processing"
 
 
-def _summary(path, dic):
+def _summary(path, dic, raw=None):
     h, p = dic["header"], dic["parameters"]
     mode, reason = _mode(h, p)
     dims = int(h["data_dimension_number"])
@@ -100,20 +102,27 @@ def _summary(path, dic):
             "pn_type", "multiplicity_edit", "multiplicity_edit_mode", "edit_multiplier",
             "j_constant", "irr_decoupling", "long_range_j", "low_pass_j_filter",
             "j_constant_min", "j_constant_max"]
-    return dict(source_path=str(Path(path).resolve()), source_filename=Path(path).name,
-                source_sha256=sha256(path), mode=mode, supported=reason is None,
-                unsupported_reason=reason, title=h["title"], dimensions=dims,
-                stored_points=h["data_points"][:dims], axis_types=h["data_axis_type"][:dims],
-                axis_units=h["units"][:dims], data_format=h["data_format"],
-                axis_ranged=h.get("data_axis_ranged", [])[:dims], reversed=h.get("reversed", [])[:dims],
-                data_type=h.get("data_type"), endian=h.get("endian"), submatrix_edge=h.get("submatrix_edge"),
-                acquisition={k: p[k] for k in keys if k in p})
+    digest = hashlib.sha256(raw).hexdigest() if raw is not None else sha256(path)
+    summary = dict(source_path=str(Path(path).resolve()), source_filename=Path(path).name,
+                   source_sha256=digest, mode=mode, supported=reason is None,
+                   unsupported_reason=reason, title=h["title"], dimensions=dims,
+                   stored_points=h["data_points"][:dims], axis_types=h["data_axis_type"][:dims],
+                   axis_units=h["units"][:dims], data_format=h["data_format"],
+                   axis_ranged=h.get("data_axis_ranged", [])[:dims], reversed=h.get("reversed", [])[:dims],
+                   data_type=h.get("data_type"), endian=h.get("endian"), submatrix_edge=h.get("submatrix_edge"),
+                   acquisition={k: p[k] for k in keys if k in p})
+    if raw is not None and (h.get("param_length") or 0) >= 16:
+        try:
+            summary["digital_filter"] = digital_filter_metadata(raw, h)
+        except ValueError as exc:
+            summary["digital_filter"] = {"error": str(exc)}
+    return summary
 
 
 def inspect_jdf(path):
     """Return acquisition facts, including the validated processing mode."""
-    _, dic = parse_jdf(path)
-    return _summary(path, dic)
+    raw, dic = parse_jdf(path)
+    return _summary(path, dic, raw)
 
 
 def decode_schedule(raw, header, parameters, valid):
@@ -148,7 +157,7 @@ def read_jdf(path):
     """Read a validated 1D, COSY, HSQC (two echoes) or HMBC raw acquisition."""
     raw, dic = parse_jdf(path)
     h, p = dic["header"], dic["parameters"]
-    summary = _summary(path, dic)
+    summary = _summary(path, dic, raw)
     if not summary["supported"]:
         raise ValueError(summary["unsupported_reason"])
     if h["data_type"] != "float64":
@@ -226,12 +235,6 @@ def read_jdf(path):
         }
         summary["phase_sensitive_encoding"] = dict(verified=all(evidence.values()), checks=evidence,
             convention="P=section0-i*section1; N=i*(section2-i*section3); C=(P+N)/2; S=(P-N)/(2i)")
-        if context:
-            from .jeol_metadata import digital_filter_metadata
-            try:
-                summary["digital_filter"] = digital_filter_metadata(raw, h)
-            except ValueError as exc:
-                summary["digital_filter"] = {"error": str(exc)}
     else:
         signal = (sections[0] - 1j * sections[1])[:valid, :valid_x]
     return JDFData(h, p, signal, summary, indices, n)
