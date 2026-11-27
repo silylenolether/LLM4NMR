@@ -7,15 +7,14 @@ VOLUME_EPS = 1e-6
 
 
 def strip_carbon_hs(mol):
-    """Return (stripped_mol, kept_atom_indices) with unmapped natural-abundance carbon-bound H removed."""
+    """Return (stripped_mol, kept_atom_indices) with carbon-bound hydrogens removed."""
     from rdkit import Chem
 
     kept = []
     rw = Chem.RWMol(mol)
     for idx in range(mol.GetNumAtoms() - 1, -1, -1):
         atom = mol.GetAtomWithIdx(idx)
-        if (atom.GetAtomicNum() == 1 and atom.GetIsotope() == 0 and atom.GetAtomMapNum() == 0
-                and atom.GetDegree() == 1 and atom.GetNeighbors()[0].GetAtomicNum() == 6):
+        if atom.GetAtomicNum() == 1 and atom.GetDegree() == 1 and atom.GetNeighbors()[0].GetAtomicNum() == 6:
             rw.RemoveAtom(idx)
         else:
             kept.append(idx)
@@ -27,16 +26,10 @@ def strip_carbon_hs(mol):
 
 def symmetry_rmsd(stripped, prb_cid, ref_cid, *, max_matches=MAX_SYMMETRY_MATCHES):
     """Proper-rotation (SO(3)) symmetry-aware RMSD on a stripped molecule without mutating coords."""
-    from rdkit import Chem
     from rdkit.Chem import rdMolAlign
 
     if stripped.GetNumAtoms() <= 1:
         return 0.0
-    if any(a.GetAtomMapNum() for a in stripped.GetAtoms()):
-        stripped = Chem.Mol(stripped)
-        for atom in stripped.GetAtoms():
-            if atom.GetAtomMapNum():
-                atom.SetIsotope(10_000 * atom.GetAtomMapNum() + atom.GetIsotope())
     return float(rdMolAlign.GetBestAlignmentTransform(
         stripped, stripped, prbCid=int(prb_cid), refCid=int(ref_cid),
         maxMatches=max_matches, symmetrizeConjugatedTerminalGroups=True, reflect=False,
@@ -54,31 +47,25 @@ def _keep_distinct(stripped, ordered, energy_tol, rms_tol):
 
 def deduplicate_conformers(mol, candidates, *, energy_tol=ENERGY_TOL_KCAL, rms_tol=RMS_TOL_ANGSTROM):
     """Keep energy-ordered (energy, conf_id) minima separated by > energy_tol kcal/mol or > rms_tol Å."""
-    ordered = sorted(((float(energy), int(cid)) for energy, cid in candidates), key=lambda item: item[0])
-    if not ordered:
+    if not candidates:
         return []
+    ordered = sorted(((float(energy), int(cid)) for energy, cid in candidates), key=lambda item: item[0])
     stripped, _ = strip_carbon_hs(mol)
     return _keep_distinct(stripped, ordered, energy_tol, rms_tol)
 
 
 def deduplicate_positions(mol, items, *, energy_tol=ENERGY_TOL_KCAL, rms_tol=RMS_TOL_ANGSTROM):
     """Indices of energy-ordered (energy, xyz) geometries without symmetry-equivalent repeats."""
-    import numpy as np
     from rdkit import Chem
 
-    items = list(items)
     if not items:
         return []
-    n_atoms = mol.GetNumAtoms()
     stripped, keep = strip_carbon_hs(mol)
     stripped.RemoveAllConformers()
     for idx, (_, xyz) in enumerate(items):
-        arr = np.asarray(xyz, dtype=float)
-        if arr.shape != (n_atoms, 3):
-            raise ValueError(f"Expected ({n_atoms}, 3) atom coordinates, got {arr.shape}.")
         conf = Chem.Conformer(len(keep))
         for out_idx, atom_idx in enumerate(keep):
-            pos = arr[atom_idx]
+            pos = xyz[atom_idx]
             conf.SetAtomPosition(out_idx, (float(pos[0]), float(pos[1]), float(pos[2])))
         conf.SetId(idx)
         stripped.AddConformer(conf, assignId=False)
@@ -87,20 +74,14 @@ def deduplicate_positions(mol, items, *, energy_tol=ENERGY_TOL_KCAL, rms_tol=RMS
 
 
 def tetrahedral_ch2_sites(mol):
-    """Return (n0, n1, h0, h1) index tuples for each untagged 4-coordinate CH2 carbon (n0 < n1, h0 < h1)."""
-    from rdkit import Chem
-
+    """Return (n0, n1, h0, h1) index tuples for each 4-coordinate CH2 carbon (n0 < n1, h0 < h1)."""
     sites = []
     for atom in mol.GetAtoms():
-        if (atom.GetAtomicNum() != 6 or atom.GetDegree() != 4
-                or atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED):
+        if atom.GetAtomicNum() != 6 or atom.GetDegree() != 4:
             continue
-        h_atoms = [n for n in atom.GetNeighbors() if n.GetAtomicNum() == 1]
-        if (len(h_atoms) != 2
-                or h_atoms[0].GetIsotope() != h_atoms[1].GetIsotope()
-                or any(h.GetDegree() != 1 or h.GetFormalCharge() != 0 or h.GetAtomMapNum() != 0 for h in h_atoms)):
+        hs = sorted(n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() == 1)
+        if len(hs) != 2:
             continue
-        hs = sorted(h.GetIdx() for h in h_atoms)
         ns = sorted(n.GetIdx() for n in atom.GetNeighbors() if n.GetAtomicNum() != 1)
         if len(ns) == 2:
             sites.append((ns[0], ns[1], hs[0], hs[1]))
@@ -139,8 +120,6 @@ def canonicalize_ch2_positions(xyz, sites):
     import numpy as np
 
     out = np.array(xyz, dtype=float, copy=True)
-    if out.ndim != 2 or out.shape[1] != 3:
-        raise ValueError(f"Expected (N, 3) atom coordinates, got {out.shape}.")
     for n0, n1, h0, h1 in sites:
         if _signed_det6(out[n0], out[n1], out[h0], out[h1]) < -VOLUME_EPS:
             out[[h0, h1]] = out[[h1, h0]]

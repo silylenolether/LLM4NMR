@@ -284,23 +284,8 @@ def test_symmetry_aware_conformer_deduplication():
     assert _conformers.deduplicate_positions(
         chiral, [(0.05, xyz + 0.01), (0.0, xyz), (0.0, mirror), (0.15, xyz @ rotation.T)]
     ) == [1, 2, 3]
-    assert _conformers.deduplicate_conformers(chiral, (x for x in ())) == []
-    assert _conformers.deduplicate_conformers(chiral, np.array([[0.0, 0]])) == [(0.0, 0)]
-    assert _conformers.deduplicate_positions(chiral, (x for x in ())) == []
-    for bad_xyz in (xyz[:-1], xyz[:, :2], np.c_[xyz, xyz[:, :1]]):
-        with pytest.raises(ValueError, match="coordinates"):
-            _conformers.deduplicate_positions(chiral, [(0.0, bad_xyz)])
-
-    # Isotopic -CHD- and mapped CH2 retain H identity so mirror reflections do not collapse to planar F-C-Cl.
-    chd = embed_one("F[C@H]([2H])Cl")
-    chd_xyz = chd.GetConformer(0).GetPositions()
-    assert _conformers.deduplicate_positions(chd, [(0.0, chd_xyz), (0.0, chd_xyz * [-1, 1, 1])]) == [0, 1]
-    parser = Chem.SmilesParserParams()
-    parser.removeHs = False
-    mapped_ch2 = Chem.MolFromSmiles("FC([H:1])([H:2])Cl", parser)
-    assert AllChem.EmbedMolecule(mapped_ch2, randomSeed=42) == 0
-    m_xyz = mapped_ch2.GetConformer(0).GetPositions()
-    assert _conformers.deduplicate_positions(mapped_ch2, [(0.0, m_xyz), (0.0, m_xyz * [-1, 1, 1])]) == [0, 1]
+    assert _conformers.deduplicate_conformers(chiral, []) == []
+    assert _conformers.deduplicate_positions(chiral, []) == []
 
     # Conjugated carboxylate O swap on meta-fluorobenzoate (asymmetric ring) collapses without mutating coords.
     benzoate = embed_one("O=C([O-])c1cccc(F)c1")
@@ -437,24 +422,9 @@ def test_tetrahedral_ch2_canonicalization_prevents_prochiral_index_swaps():
         for n0, n1, h0, h1 in camphor_sites:
             assert _conformer_utils._signed_det6(pos[n0], pos[n1], pos[h0], pos[h1]) > 1.0
 
-    # Trigonal =CH2, isotopic -CHD-, and atom-mapped CH2 are excluded; 2D zero-volume and bad shapes are handled.
+    # Trigonal =CH2 alkenes are excluded, and planar 2D (zero-volume) CH2 coordinates are left unchanged.
     styrene = Chem.AddHs(Chem.MolFromSmiles("C=Cc1ccccc1"))
     assert _conformer_utils.tetrahedral_ch2_sites(styrene) == []
-    chd = Chem.AddHs(Chem.MolFromSmiles("F[C@H]([2H])Cl"))
-    assert AllChem.EmbedMolecule(chd, randomSeed=42) == 0
-    Chem.AssignStereochemistryFrom3D(chd)
-    chd_tag = chd.GetAtomWithIdx(1).GetChiralTag()
-    assert _conformer_utils.tetrahedral_ch2_sites(chd) == []
-    assert _conformer_utils.tetrahedral_ch2_sites(Chem.AddHs(Chem.MolFromSmiles("FC([2H])Cl"))) == []
-    _conformer_utils.canonicalize_ch2_mol(chd)
-    Chem.AssignStereochemistryFrom3D(chd)
-    assert chd.GetAtomWithIdx(1).GetChiralTag() == chd_tag
-    parser = Chem.SmilesParserParams()
-    parser.removeHs = False
-    mapped = Chem.MolFromSmiles("FC([H:1])([H:2])Cl", parser)
-    assert _conformer_utils.tetrahedral_ch2_sites(mapped) == []
-    with pytest.raises(ValueError, match="coordinates"):
-        _conformer_utils.canonicalize_ch2_positions(base_xyz[:, :2], sites)
     flat = Chem.AddHs(Chem.MolFromSmiles("CCO"))
     rdDepictor.Compute2DCoords(flat)
     flat_before = flat.GetConformer(0).GetPositions().copy()
