@@ -52,7 +52,7 @@ and an FFT size that must be at least as large as the retained FID.
   "source": "sample.jdf",
   "mode": "1d",
   "processing": {
-    "skip": 0,
+    "skip": "digital_filter",
     "lb_hz": 0.3,
     "nfft": 65536,
     "phase": {"method": "manual", "p0_deg": 0, "p1_deg": 0}
@@ -65,9 +65,20 @@ the recipe in the repository root, the PowerShell commands are:
 
 ```powershell
 .\.venv\Scripts\python.exe -m nmrtoolkit inspect sample.jdf
+.\.venv\Scripts\python.exe -m nmrtoolkit apodize --recipe recipe.json --lb 0 0.1 0.3 0.5 --reference-window 4.30 4.38 --reference-name "OCH2"
 $run = .\.venv\Scripts\python.exe -m nmrtoolkit process --recipe recipe.json
 .\.venv\Scripts\python.exe -m nmrtoolkit plot "$run\spectrum.npz" --out "$run\proton.pdf"
 ```
+
+`skip` accepts `"digital_filter"` (reading audited JEOL FIR `orders`/`factors`
+to skip `ceil(D)` points and apply the carrier-pivoted `360*(D - ceil(D))`
+fractional-dwell phase ramp) or an explicit nonnegative integer. `apodize`
+(`apodization.compare_apodization` + `plotting.plot_apodization`) compares
+candidate line broadenings into a new directory (`comparison.json`,
+`comparison.csv`, `lb_<val>/spectrum.npz`, plus common-scale `comparison.png`
+when `reference_window` or `--reference-window` is supplied), locking phase and
+chemical-shift calibration to a reference `lb_hz` by default (pass `--unlocked`
+for independent re-phasing or `--rephase-check` to audit unlocked drift).
 
 Recipes are checked strictly: an unknown or misspelled key at any level raises an
 error naming it. `measure` and `correlate` read the `measurements` / `correlations`
@@ -115,9 +126,12 @@ and `protons=1`, and omit the molecular weight.
 
 ## Local phase and line-shape comparison
 
-Profile fits and complex phase anchors accept `td`, `dt`, and `tt`. Enter the
-couplings in the order of the letters. For a triplet of doublets split by
-7.8 Hz and 1.7 Hz, use `multiplicity="td"` and `j_hz=[7.8, 1.7]`.
+Profile fits and complex phase anchors share the unified 16-pattern
+`MULTIPLICITIES` registry: `s`, `d`, `t`, `q`, `quintet`, `sextet`, `septet`,
+`d3` (1:1:1 spin-1 deuteron), `q5` (5-line 1:2:3:2:1 for two equivalent
+deuterons in CHD₂OD/DMSO-d₅), `dd`, `dt`, `td`, `tt`, `ddd`, `dq`, and `qd`.
+Enter couplings in the order of the letters (e.g. `multiplicity="td"` and
+`j_hz=[7.8, 1.7]`).
 
 Use `compare_lineshapes` to see how choosing a Lorentzian or Voigt profile
 affects a fitted area. This example generates an isolated triplet at 2.00 ppm
@@ -150,6 +164,20 @@ model area and the area inside the included window. Inspect the residuals and
 warnings in `fits` and the anchor diagnostics in `local_phase` before using
 the area. Use `fit_local_lineshape` to fit a single model.
 
+`fit_lineshape` also supports fit-level `shared_gaussian` (one tube-wide Voigt
+Gaussian width across participating components, with `shape="lorentzian"` or
+`share_gaussian=False` opt-outs), `baseline_degree` in `{0, 1, 2}` with
+column-normalized SVD parameter-correlation warnings, `fixed=True` frozen
+out-of-window templates (Voigt templates default `share_gaussian=False`,
+require explicit `gaussian_fwhm_hz`, and remain unchanged in
+`compare_lineshapes`), and coupled multi-isotope `satellites` (modeled as
+mutually exclusive first-order branches, omitting O(f₁·f₂) ~ 0.05% doubly
+labeled isotopologues; freeing `fixed_j=False` or `fixed_isotope_shift=False`
+requires explicit bounds). `area` reports the central parent full area,
+`included_area` integrates the continuous fitted parent profile over the
+included intervals, and `satellite_area`, `total_area`, and
+`total_included_area` report isotopomer branches and combined sums.
+
 ## Viewer controls
 
 - Use the normal toolbar to zoom, pan, return Home, move Back/Forward, or export.
@@ -180,23 +208,34 @@ or hypotheses and do not automatically establish identity.
 
 ## Recipe choices and scientific limits
 
-- `skip`, broadening in Hz, FFT size, and reference windows must be checked for
-  the acquisition. The current examples' skip of 20 is not a universal JEOL rule.
-- `phase.method` is `acme` or `manual` (`p0_deg`, `p1_deg`). Automatic phasing is
-  an initial estimate. Configured complex multiplet fits refine phase; bad fits
-  and disagreeing phase anchors fail with a review message. Anchor coordinates
-  use the final referenced ppm axis; the reference fit's center uses the raw axis.
-- Reference `kind` supports `s`, `d`, `t`, `q`, `q5`, `dd`, `td`, `dt`, and `tt`. `q5` is the residual
-  MeOD/DMSO **1:2:3:2:1** pattern. It is distinct from a proton quintet's binomial
-  pattern. The MeOD regression deliberately excludes ordinary methanol.
+- `skip` (`"digital_filter"` or integer >= 0), broadening in Hz, FFT size, and
+  reference windows must be checked for the acquisition. Automatic FIR
+  compensation requires active `digital_filter="TRUE"` and audited status `"Np"`.
+- `phase.method` is `acme` or `manual` (`p0_deg`, `p1_deg`), or pass
+  `calibration` from `processing.locked_calibration` to replay locked phase and
+  reference shifts across broadenings or zero-fill sizes. Configured complex
+  multiplet fits refine phase (uniform `polyfit` by default, or inverse-variance
+  WLS when `anchor_sigma_sys_deg` is set; statistical anchor SE uses the
+  first-order rectangular-window `nfft / N_retained` correction, which can
+  underestimate error substantially under `lb_hz > 0`, so use a `0.3`–`0.5` deg
+  systematic floor in mixtures); bad fits and disagreeing anchors fail
+  with a review message. Anchor coordinates use the referenced ppm axis; the
+  reference fit's center uses the raw axis.
+- Reference/anchor `kind` and fit `multiplicity` support all 16 patterns in
+  `MULTIPLICITIES` (`s`..`septet`, `d3`, `q5`, `dd`, `dt`, `td`, `tt`, `ddd`,
+  `dq`, `qd`). `q5` is the 5-line residual CHD₂OD/DMSO-d₅ **1:2:3:2:1** pattern,
+  distinct from a binomial proton `quintet`.
 - Optional polynomial baseline correction fits only declared quiet regions.
   Integration needs two explicit bracketing baseline regions. Excluded overlaps
   are recorded and plotted. Boundary sensitivity changes the integration and
   normalization-reference windows together while retaining baseline anchors.
-- Fits use first-order Lorentzian/Voigt components and a local linear baseline.
-  J values vary unless `fixed_j` is true. Fitted model areas extrapolate tails and
-  are not interchangeable with window integrals. Fit quality is not identity
-  confirmation; overlapping or broadened lines can admit competing models.
+- Fits use first-order Lorentzian/Voigt components (`shared_gaussian` optional)
+  and a local polynomial baseline (`baseline_degree` 0–2). J values vary unless
+  `fixed_j` is true. Coupled `satellites` apply first-order isotopic copies
+  (routine CH₃, OCH₃, SiMe₃, CH, and non-degenerate CH₂; magnetically equivalent
+  A₂A′₂ spin systems where ¹³C lifts silent J_AA couplings are out of scope).
+  Fitted model areas extrapolate tails and are not interchangeable with window
+  integrals; fit quality does not confirm chemical identity.
 - COSY validates storage planes, padded rows, physical sampling times, and axis
   signs. It keeps the grid FFT and two FISTA reconstructions with no symmetry
   imposed. Reconstruction and zero filling do not improve native resolution.
@@ -242,9 +281,12 @@ print(output.resolve())
 ```
 
 Lower-level helpers for reaction scripts: `reading.parse_jdf` (raw bytes and
-nmrglue header), `cosy.find_reference_peak`, `measurements.integrate_region`,
-`measurements.flank_baseline`, `measurements.included_segments` and
-`measurements.fit_lineshape` (one `fits` entry of a measurement recipe).
+nmrglue header), `processing.locked_calibration`,
+`apodization.compare_apodization`, `plotting.plot_apodization`,
+`cosy.find_reference_peak`, `measurements.noise_mad`,
+`measurements.integrate_region`, `measurements.flank_baseline`,
+`measurements.included_segments`, and `measurements.fit_lineshape` (one `fits`
+entry of a measurement recipe).
 For the JEOL `sat_recovery.jxp` series, `relaxation.read_saturation_recovery(path)`
 returns the complex FID rows, their recovery delays in seconds, and the acquisition parameters;
 Fourier-transform each row along the proton axis on a common intensity scale.
