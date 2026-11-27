@@ -8,8 +8,7 @@ Use [forward prediction](../../Docs/nmrtoolkit/SHIFT_PREDICTION.md) to generate
 for a proposed structure from SMILES or MOL/SDF.
 
 For signed HSQC, add a `phase` block to the processing recipe and calibrate the
-sign against known peaks. See the [processing guide](../../Docs/nmrtoolkit/HSQC_PROCESSING.md)
-and [mathematical and acquisition basis](../../Docs/nmrtoolkit/HSQC_THEORY.md).
+sign against known peaks. See the [signed HSQC processing guide](../../Docs/nmrtoolkit/HSQC_PROCESSING.md).
 
 For agent-facing processing workflows, recipe schemas, and review checks:
 - [1D ¹H processing and measurement](../../Docs/nmrtoolkit/PROTON_PROCESSING.md)
@@ -17,7 +16,7 @@ For agent-facing processing workflows, recipe schemas, and review checks:
 
 The lab workspace holds the acquisition files, recipes, validation records
 and viewer states for the experimental examples below. A fresh clone can
-run the [signed HSQC tests with generated data](../../Docs/nmrtoolkit/HSQC_PROCESSING.md#verification-with-generated-data).
+run the [signed HSQC verification tests](../../Docs/nmrtoolkit/HSQC_PROCESSING.md#3-outputs-and-review-checks).
 See [Environment and verification](#environment-and-verification) for setup.
 
 ## Start here
