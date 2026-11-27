@@ -14,6 +14,14 @@ from pathlib import Path
 import pickle
 import sys
 
+if __package__:
+    from . import _conformer_utils
+else:
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("_conformer_utils", Path(__file__).with_name("_conformer_utils.py"))
+    _conformer_utils = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_conformer_utils)
+
 
 NAME = "CASCADE-2.0"
 REVISION = "d97042eb411bb01166722d0ece044664f2828092"
@@ -35,7 +43,7 @@ def atomic_number_tokenizer(atom):
 
 def _conformers(smiles, count, temperature_k):
     from rdkit import Chem
-    from rdkit.Chem import AllChem, rdMolAlign
+    from rdkit.Chem import AllChem
 
     mol = Chem.MolFromSmiles(smiles)
     if mol is None or mol.GetNumAtoms() == 0:
@@ -55,16 +63,8 @@ def _conformers(smiles, count, temperature_k):
                         if status == 0 and math.isfinite(energy))
     if not candidates:
         raise ValueError("MMFF optimization did not converge for any conformer.")
-    # Ignore equivalent methyl-H permutations, but retain hydrogen-bond orientations.
-    mapped = [(a.GetIdx(), a.GetIdx()) for a in mol.GetAtoms()
-              if a.GetAtomicNum() != 1 or a.GetNeighbors()[0].GetAtomicNum() != 6]
-    kept = []
-    for energy, cid in candidates:
-        duplicate = any(energy - old_energy <= 0.10
-                        and rdMolAlign.GetAlignmentTransform(mol, mol, cid, old_id, mapped)[0] <= 0.20
-                        for old_energy, old_id in kept)
-        if not duplicate:
-            kept.append((energy, cid))
+    # Ignore equivalent methyl-H and symmetry permutations, while retaining polar-H orientations.
+    kept = _conformer_utils.deduplicate_conformers(mol, candidates)
     min_energy = kept[0][0]
     factors = [math.exp(-(energy - min_energy) / (R_KCAL * temperature_k)) for energy, _ in kept]
     total = sum(factors)

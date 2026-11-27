@@ -3,6 +3,14 @@ import json
 from pathlib import Path
 import sys
 
+if __package__:
+    from . import _conformer_utils
+else:
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("_conformer_utils", Path(__file__).with_name("_conformer_utils.py"))
+    _conformer_utils = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_conformer_utils)
+
 
 NAME = "MagNET"
 ELEMENTS = {"H", "C", "N", "O", "F", "Cl", "S"}
@@ -75,27 +83,6 @@ def _calculate_all(molecules, solvent, conformers, temperature_k=298.15):
     return results
 
 
-def _rmsd(a, b):
-    """RMSD after optimal superposition (Kabsch)."""
-    import numpy as np
-    a, b = a - a.mean(0), b - b.mean(0)
-    u, s, vt = np.linalg.svd(a.T @ b)
-    if np.linalg.det(u @ vt) < 0:
-        s[-1] = -s[-1]
-    return float(np.sqrt(max((a * a).sum() + (b * b).sum() - 2 * s.sum(), 0.0) / len(a)))
-
-
-def _distinct(items, keys):
-    """Indices of (kcal/mol, xyz) items in energy order without repeats: within 0.1 kcal/mol and 0.2 Å over
-    heavy atoms and heteroatom H, so methyl-H rotations count as repeats."""
-    kept = []
-    for i in sorted(range(len(items)), key=lambda k: items[k][0]):
-        if not any(abs(items[i][0] - items[j][0]) <= 0.1 and _rmsd(items[i][1][keys], items[j][1][keys]) <= 0.2
-                   for j in kept):
-            kept.append(i)
-    return kept
-
-
 def _changed(mol, start, final):
     """Why relaxation from `start` to `final` coordinates is unusable, or None."""
     from rdkit import Chem
@@ -153,15 +140,14 @@ def _relax(smiles, conformers, base):
     candidates = sorted((e, cid) for cid, (status, e) in zip(ids, optimized) if status == 0 and np.isfinite(e))
     if not candidates:
         raise ValueError("No starting geometry converged in MMFF.")
-    keys = [a.GetIdx() for a in atoms if a.GetAtomicNum() != 1 or a.GetNeighbors()[0].GetAtomicNum() != 6]
-    pool = [(e, mol.GetConformer(cid).GetPositions()) for e, cid in candidates
-            if e - candidates[0][0] <= MMFF_WINDOW_KCAL]
+    pool = [(e, cid) for e, cid in candidates if e - candidates[0][0] <= MMFF_WINDOW_KCAL]
     relaxed, rejected = [], {}
-    for k in _distinct(pool, keys):
-        geometry = Atoms(numbers=[a.GetAtomicNum() for a in atoms], positions=pool[k][1])
+    for _, cid in _conformer_utils.deduplicate_conformers(mol, pool):
+        start = mol.GetConformer(cid).GetPositions()
+        geometry = Atoms(numbers=[a.GetAtomicNum() for a in atoms], positions=start)
         geometry.calc = AIMNet2ASE(base)
         optimizer = BFGS(geometry, logfile=None)
-        reason = _changed(mol, pool[k][1], geometry.positions) if optimizer.run(fmax=0.015, steps=250) \
+        reason = _changed(mol, start, geometry.positions) if optimizer.run(fmax=0.015, steps=250) \
             else "force criterion not met in 250 steps"
         if not reason:
             energy = float(np.ravel(geometry.get_potential_energy())[0]) * KCAL_PER_EV
@@ -173,7 +159,7 @@ def _relax(smiles, conformers, base):
             relaxed.append((energy, geometry, optimizer.nsteps))
     if not relaxed:
         raise ValueError("No AIMNet2 geometry was usable: " + "; ".join(f"{n} {r}" for r, n in rejected.items()))
-    distinct = [relaxed[k] for k in _distinct([(e, g.positions) for e, g, _ in relaxed], keys)]
+    distinct = [relaxed[k] for k in _conformer_utils.deduplicate_positions(mol, [(e, g.positions) for e, g, _ in relaxed])]
     # MagNET costs ~30-40 s per geometry on CPU; sparsely populated conformers are left out.
     ensemble = [c for c in distinct if c[0] - distinct[0][0] <= AIMNET2_WINDOW_KCAL]
     return atoms, ensemble, {"conformers_requested": conformers, "mmff_converged": len(candidates),

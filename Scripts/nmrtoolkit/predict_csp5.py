@@ -2,7 +2,16 @@
 
 import json
 import math
+from pathlib import Path
 import sys
+
+if __package__:
+    from . import _conformer_utils
+else:
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("_conformer_utils", Path(__file__).with_name("_conformer_utils.py"))
+    _conformer_utils = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_conformer_utils)
 
 
 NAME = "CSP5"
@@ -43,7 +52,7 @@ def _stereo_preserved(reference, mol, conf_id):
 def _conformers(smiles, count, temperature_k):
     """Embed polar-H-unpruned starts, require 2000-step MMFF94/UFF convergence, and deduplicate minima."""
     from rdkit import Chem
-    from rdkit.Chem import AllChem, rdMolAlign
+    from rdkit.Chem import AllChem
     import numpy as np
 
     mol = Chem.MolFromSmiles(smiles)
@@ -77,17 +86,8 @@ def _conformers(smiles, count, temperature_k):
     if not converged:
         raise ValueError(f"{method} optimization did not converge within 2000 iterations for any stereo-valid conformer.")
     min_energy = converged[0][0]
-    mapped = [(a.GetIdx(), a.GetIdx()) for a in mol.GetAtoms()
-              if a.GetAtomicNum() != 1 or a.GetNeighbors()[0].GetAtomicNum() != 6]
-    kept = []
-    for energy, cid in converged:
-        if energy - min_energy > ENERGY_WINDOW_KCAL:
-            continue
-        duplicate = any(energy - old_energy <= 0.10
-                        and rdMolAlign.GetAlignmentTransform(mol, mol, cid, old_id, mapped)[0] <= 0.20
-                        for old_energy, old_id in kept)
-        if not duplicate:
-            kept.append((energy, cid))
+    within_window = [(energy, cid) for energy, cid in converged if energy - min_energy <= ENERGY_WINDOW_KCAL]
+    kept = _conformer_utils.deduplicate_conformers(mol, within_window)
     relative = np.array([energy - kept[0][0] for energy, _ in kept], dtype=float)
     weights = np.exp(-relative / (R_KCAL * temperature_k))
     weights /= weights.sum()

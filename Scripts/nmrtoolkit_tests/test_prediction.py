@@ -247,19 +247,119 @@ def test_batch_loads_engine_once_isolates_bad_candidates_and_checks_names(tmp_pa
     assert batch_candidates["empty"]["input"] is None and batch_candidates["empty"]["error"]
 
 
-def test_magnet_conformer_repeats_use_proper_superposition():
+def test_symmetry_aware_conformer_deduplication():
+    from pathlib import Path
+    import subprocess
     import numpy as np
-    from nmrtoolkit.predict_magnet import _distinct, _rmsd
+    from rdkit.Chem import AllChem, rdMolTransforms
+    from nmrtoolkit import _conformer_utils as _conformers
 
+    def embed_one(smiles, seed=42):
+        mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+        assert AllChem.EmbedMolecule(mol, randomSeed=seed) == 0
+        if AllChem.MMFFHasAllMoleculeParams(mol):
+            AllChem.MMFFOptimizeMolecule(mol, maxIters=2000)
+        else:
+            AllChem.UFFOptimizeMolecule(mol, maxIters=2000)
+        return mol
+
+    def add_xyz(mol, xyz):
+        conf = Chem.Conformer(mol.GetNumAtoms())
+        for idx, pos in enumerate(xyz):
+            conf.SetAtomPosition(idx, (float(pos[0]), float(pos[1]), float(pos[2])))
+        return mol.AddConformer(conf, assignId=True)
+
+    # Proper rotation + translation gives 0 RMSD; mirror reflection stays > 0.20 A; energy gate is respected.
     rng = np.random.default_rng(0)
-    xyz = rng.normal(size=(12, 3))
     rotation, _ = np.linalg.qr(rng.normal(size=(3, 3)))
     rotation *= np.sign(np.linalg.det(rotation))
-    assert _rmsd(xyz, xyz @ rotation.T + 3.0) == pytest.approx(0.0, abs=1e-9)
+    chiral = embed_one("CC[C@H](O)C")
+    xyz = chiral.GetConformer(0).GetPositions()
+    cid_rot = add_xyz(chiral, xyz @ rotation.T + 3.0)
     mirror = xyz * [-1, 1, 1]
-    assert _rmsd(xyz, mirror) > 0.2  # an enantiomeric arrangement is a different conformer
-    keys = list(range(12))
-    assert _distinct([(0.05, xyz + 0.01), (0.0, xyz), (0.0, mirror)], keys) == [1, 2]
+    cid_mir = add_xyz(chiral, mirror)
+    stripped_chiral, _ = _conformers.strip_carbon_hs(chiral)
+    assert _conformers.symmetry_rmsd(stripped_chiral, 0, cid_rot) == pytest.approx(0.0, abs=1e-7)
+    assert _conformers.symmetry_rmsd(stripped_chiral, 0, cid_mir) > 0.20
+    assert _conformers.deduplicate_positions(
+        chiral, [(0.05, xyz + 0.01), (0.0, xyz), (0.0, mirror), (0.15, xyz @ rotation.T)]
+    ) == [1, 2, 3]
+    assert _conformers.deduplicate_positions(chiral, []) == []
+    with pytest.raises(ValueError, match="coordinates"):
+        _conformers.deduplicate_positions(chiral, [(0.0, xyz[:-1])])
+
+    # Conjugated carboxylate O swap on meta-fluorobenzoate (asymmetric ring) collapses without mutating coords.
+    benzoate = embed_one("O=C([O-])c1cccc(F)c1")
+    b_xyz = benzoate.GetConformer(0).GetPositions()
+    perm = list(range(benzoate.GetNumAtoms()))
+    oxygens = [a.GetIdx() for a in benzoate.GetAtoms() if a.GetAtomicNum() == 8]
+    perm[oxygens[0]], perm[oxygens[1]] = perm[oxygens[1]], perm[oxygens[0]]
+    cid_perm = add_xyz(benzoate, b_xyz[perm] @ rotation.T - 1.5)
+    stripped_benz, _ = _conformers.strip_carbon_hs(benzoate)
+    stripped_before = stripped_benz.GetConformer(cid_perm).GetPositions().copy()
+    assert _conformers.symmetry_rmsd(stripped_benz, cid_perm, 0) == pytest.approx(0.0, abs=1e-6)
+    assert np.array_equal(stripped_benz.GetConformer(cid_perm).GetPositions(), stripped_before)
+    assert _conformers.deduplicate_conformers(benzoate, [(0.04, cid_perm), (0.0, 0)]) == [(0.0, 0)]
+
+    # Multi-rotor symmetric siloxane ((TBS)2O, 10 CH3 groups) avoids explicit-CH3 blowup and merges t-Bu permutations.
+    tbs2o = embed_one("CC(C)(C)[Si](C)(C)O[Si](C)(C)C(C)(C)C")
+    stripped_tbs, keep_tbs = _conformers.strip_carbon_hs(tbs2o)
+    assert len(keep_tbs) == 15 and stripped_tbs.GetNumAtoms() == 15
+    t_xyz = tbs2o.GetConformer(0).GetPositions()
+    t_perm = list(range(tbs2o.GetNumAtoms()))
+    tbu_c = next(a for a in tbs2o.GetAtoms() if a.GetAtomicNum() == 6 and
+                 sum(n.GetAtomicNum() == 6 for n in a.GetNeighbors()) == 3)
+    me_c = [n.GetIdx() for n in tbu_c.GetNeighbors() if n.GetAtomicNum() == 6]
+    t_perm[me_c[0]], t_perm[me_c[1]], t_perm[me_c[2]] = me_c[1], me_c[2], me_c[0]
+    assert _conformers.deduplicate_positions(tbs2o, [(0.0, t_xyz), (0.02, t_xyz[t_perm])]) == [0]
+
+    # TMB C3-relabeled copies collapse without shifting two-state Boltzmann weights; 1-atom stripped methane works.
+    tmb = embed_one("COc1cc(OC)cc(OC)c1")
+    tmb_match = Chem.RemoveAllHs(Chem.Mol(tmb)).GetSubstructMatches(Chem.RemoveAllHs(Chem.Mol(tmb)), uniquify=False)[1]
+    tmb_xyz = tmb.GetConformer(0).GetPositions()
+    tmb_perm = list(range(tmb.GetNumAtoms()))
+    for src, dst in enumerate(tmb_match):
+        tmb_perm[src] = dst
+    tmb_alt = tmb_xyz.copy()
+    tmb_alt[0, 2] += 1.5  # distinct second state
+    kept_two = _conformers.deduplicate_positions(tmb, [(0.0, tmb_xyz), (0.4, tmb_alt)])
+    kept_with_copies = _conformers.deduplicate_positions(
+        tmb, [(0.0, tmb_xyz), (0.01, tmb_xyz[tmb_perm]), (0.02, tmb_xyz @ rotation.T), (0.4, tmb_alt)]
+    )
+    assert kept_two == [0, 1] and kept_with_copies == [0, 3]
+    methane = embed_one("C")
+    add_xyz(methane, methane.GetConformer(0).GetPositions() @ rotation.T)
+    assert _conformers.deduplicate_conformers(methane, [(0.0, 0), (0.0, 1)]) == [(0.0, 0)]
+
+    # Achiral mirror-image conformers (gauche+ vs gauche- butane) and polar-H rotamers (guaiacol) stay distinct.
+    butane = embed_one("CCCC")
+    rdMolTransforms.SetDihedralDeg(butane.GetConformer(0), 0, 1, 2, 3, 65.0)
+    b_gplus = butane.GetConformer(0).GetPositions().copy()
+    cid_gminus = add_xyz(butane, b_gplus * [-1, 1, 1])
+    assert len(_conformers.deduplicate_conformers(butane, [(0.0, 0), (0.0, cid_gminus)])) == 2
+
+    guaiacol = embed_one("COc1ccccc1O")
+    oh_o = next(a for a in guaiacol.GetAtoms() if a.GetAtomicNum() == 8 and
+                any(n.GetAtomicNum() == 1 for n in a.GetNeighbors()))
+    oh_h = next(n.GetIdx() for n in oh_o.GetNeighbors() if n.GetAtomicNum() == 1)
+    oh_c = next(n for n in oh_o.GetNeighbors() if n.GetAtomicNum() == 6)
+    ortho_c = next(n.GetIdx() for n in oh_c.GetNeighbors() if n.GetAtomicNum() == 6)
+    rdMolTransforms.SetDihedralDeg(guaiacol.GetConformer(0), ortho_c, oh_c.GetIdx(), oh_o.GetIdx(), oh_h, 0.0)
+    g_syn = guaiacol.GetConformer(0).GetPositions().copy()
+    rdMolTransforms.SetDihedralDeg(guaiacol.GetConformer(0), ortho_c, oh_c.GetIdx(), oh_o.GetIdx(), oh_h, 180.0)
+    g_anti = guaiacol.GetConformer(0).GetPositions().copy()
+    assert _conformers.deduplicate_positions(guaiacol, [(0.0, g_syn), (0.02, g_anti)]) == [0, 1]
+
+    # Worker modules load _conformers cleanly under python -I without package context.
+    for worker_name in ("predict_csp5.py", "predict_cascade.py", "predict_magnet.py"):
+        worker_path = Path(prediction.__file__).with_name(worker_name)
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c",
+             f"import importlib.util; s = importlib.util.spec_from_file_location('w', {str(worker_path)!r}); "
+             f"m = importlib.util.module_from_spec(s); s.loader.exec_module(m); assert hasattr(m, '_conformer_utils')"],
+            capture_output=True, text=True, check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
 
 
 def test_structure_file_and_engine_failure_recording(tmp_path, monkeypatch, capsys):
