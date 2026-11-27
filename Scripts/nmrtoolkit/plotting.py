@@ -305,6 +305,96 @@ def report_spectrum(spectrum, reference, reference_name, *, region=None, ymax=No
     return fig, record
 
 
+def plot_apodization(spectra, lb_hz_values, reference, reference_name, *,
+                     regions=None, ymax=None, labels=None, title=None):
+    """Plot candidate apodizations on one common scale (minimum-lb reference peak = 100)."""
+    import matplotlib.pyplot as plt
+    if isinstance(lb_hz_values, (str, bytes)):
+        raise ValueError("lb_hz_values must be a sequence of nonnegative numbers")
+    spectra = list(spectra)
+    lbs = []
+    for v in lb_hz_values:
+        if isinstance(v, (bool, np.bool_, str)):
+            raise ValueError("lb_hz_values must be finite and nonnegative")
+        fv = float(v)
+        if not np.isfinite(fv) or fv < 0:
+            raise ValueError("lb_hz_values must be finite and nonnegative")
+        lbs.append(fv)
+    if not spectra or len(spectra) != len(lbs) or not all(isinstance(s, Spectrum1D) for s in spectra):
+        raise ValueError("plot_apodization requires matching nonempty Spectrum1D and lb_hz_values")
+    if len({s.nucleus for s in spectra}) != 1:
+        raise ValueError("Apodization spectra must have the same nucleus")
+    if ymax is not None and (isinstance(ymax, (bool, np.bool_)) or not np.isfinite(ymax) or ymax <= 0):
+        raise ValueError("ymax must be finite and positive")
+    ref_idx = int(np.argmin(lbs))
+    ref_lb = lbs[ref_idx]
+    ref_spec = spectra[ref_idx]
+    rx, ry = ref_spec.ppm, ref_spec.real
+    rlo, rhi = ppm_range(reference, rx, "reference")
+    window = np.flatnonzero((rx >= rlo) & (rx <= rhi))
+    if not len(window):
+        raise ValueError("Reference window contains no data points")
+    peak = int(window[np.argmax(ry[window])])
+    height = float(ry[peak])
+    if height <= 0:
+        raise ValueError("Reference peak height must be positive")
+    factor = height / 100.0
+    factors = [factor] * len(spectra)
+    panel_regions = [None, *list(regions or [])]
+    fig, axes = plt.subplots(len(panel_regions), 1, figsize=(11, 4.2 * len(panel_regions)),
+                             squeeze=False, layout="constrained")
+    axis_lo = min(float(s.ppm[0]) for s in spectra)
+    axis_hi = max(float(s.ppm[-1]) for s in spectra)
+    panel_records = []
+    for idx, (ax, reg) in enumerate(zip(axes.flat, panel_regions)):
+        lo, hi = bounds(np.array([axis_lo, axis_hi]), reg)
+        shown_parts = []
+        for s, lb in zip(spectra, lbs):
+            ax.plot(s.ppm, s.real / factor, lw=.85, label=f"{lb:g} Hz")
+            a, b = max(lo, float(s.ppm[0])), min(hi, float(s.ppm[-1]))
+            if a <= b:
+                shown_parts.append(np.r_[s.real[(s.ppm >= a) & (s.ppm <= b)],
+                                         np.interp([a, b], s.ppm, s.real)] / factor)
+        ax.axhline(0, color=".8", lw=.5)
+        shown = np.concatenate(shown_parts)
+        shown_max = float(np.max(shown))
+        clipped = bool(ymax is not None and shown_max > ymax)
+        if ymax is not None:
+            low = min(0., float(np.min(shown, initial=0.)))
+            bottom, top = low - .04 * (ymax - low), float(ymax)
+        else:
+            bottom, top = visible_ylim(spectra, lo, hi, factors)
+        panel_title = (title or f"{spectrum_name(ref_spec)} | apodization comparison") if idx == 0 else f"Detail | {lo:g}–{hi:g} ppm"
+        ax.set(xlim=(hi, lo), ylim=(bottom, top),
+               xlabel=f"{ref_spec.nucleus} chemical shift / ppm",
+               ylabel="Relative peak height", title=panel_title)
+        note = f"Common scale: {reference_name} ({ref_lb:g} Hz) at {rx[peak]:.4f} ppm = 100; "
+        note += f"vertically clipped above {ymax:g}" if clipped else "no vertical clipping"
+        ax.text(.01, .97, note, transform=ax.transAxes, va="top", fontsize=8,
+                color="#a02727" if clipped else "#35424a")
+        draw_labels(ax, spectra, labels, factors)
+        ax.legend(frameon=False, fontsize=8, loc="upper right")
+        panel_records.append(dict(region_ppm=[lo, hi], ymax=float(ymax) if ymax is not None else None,
+                                  clipped=clipped, displayed_maximum=shown_max))
+    scale_record = dict(
+        spectrum=spectrum_name(ref_spec),
+        reference_name=reference_name,
+        reference_lb_hz=ref_lb,
+        reference_index=ref_idx,
+        reference_window_ppm=[rlo, rhi],
+        reference_ppm=float(rx[peak]),
+        reference_intensity_au=height,
+        reference_value=100,
+        scale_factor_au_per_unit=factor,
+        lb_hz_values=lbs,
+        ymax=float(ymax) if ymax is not None else None,
+        clipped=any(p["clipped"] for p in panel_records),
+        displayed_maximum=max(p["displayed_maximum"] for p in panel_records),
+        panels=panel_records,
+    )
+    return fig, scale_record
+
+
 def plot_fit(ppm, observed, fitted, *, components=None, included_mask=None, title=None):
     """Show fitted separation and residuals, including any background component."""
     import matplotlib.pyplot as plt

@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 
 from nmrtoolkit.models import Spectrum1D, Spectrum2D
-from nmrtoolkit.plotting import (plot_spectrum, overlay, plot_fit, plot_integrals, normalization_factors,
-                                 report_spectrum, spectrum_name)
+from nmrtoolkit.plotting import (plot_spectrum, overlay, plot_apodization, plot_fit, plot_integrals,
+                                 normalization_factors, report_spectrum, spectrum_name)
 from nmrtoolkit.measurements import measure
 from nmrtoolkit.storage import write_json
 
@@ -167,3 +167,50 @@ def test_integral_plot_area_matches_measurement_with_multiple_exclusions(exclusi
     analytic_area = 10 * sum(hi - lo for lo, hi in expected)
     assert result["integrals"][0]["net_area"] == pytest.approx(analytic_area, abs=1e-10)
     assert shaded_area == pytest.approx(analytic_area, abs=1e-10)
+
+
+def test_plot_apodization_common_scale_with_unsorted_lbs_and_clipping(tmp_path):
+    obs = 500.0
+    x = np.linspace(0.0, 8.0, 16001)
+    lbs = [0.5, 0.0, 0.2]
+    spectra = []
+    for lb in lbs:
+        gamma_ref = (1.0 + lb) / (2.0 * obs)
+        gamma_solv = (1.2 + lb) / (2.0 * obs)
+        y = (gamma_ref / (np.pi * ((x - 3.73) ** 2 + gamma_ref ** 2))
+             + 2.5 * gamma_solv / (np.pi * ((x - 7.26) ** 2 + gamma_solv ** 2)))
+        spectra.append(Spectrum1D(x, y, obs, metadata={"name": "CL-049"}))
+    originals = [s.signal.copy() for s in spectra]
+
+    fig, record = plot_apodization(
+        spectra, lbs, [3.68, 3.78], "TMB OMe", regions=[[3.65, 3.81]],
+        labels=[{"ppm": 3.73, "text": "TMB"}],
+    )
+    assert len(fig.axes) == 2
+    assert record["reference_lb_hz"] == 0.0
+    assert record["reference_index"] == 1
+    assert record["reference_ppm"] == pytest.approx(3.73, abs=1e-3)
+    assert not record["clipped"]
+
+    ref_mask = (x >= 3.68) & (x <= 3.78)
+    detail_ax = fig.axes[1]
+    assert detail_ax.get_xlim() == pytest.approx((3.81, 3.65))
+    assert [t.get_text() for t in detail_ax.get_legend().get_texts()] == ["0.5 Hz", "0 Hz", "0.2 Hz"]
+    y_05, y_00, y_02 = (line.get_ydata()[ref_mask].max() for line in detail_ax.lines[:3])
+    assert y_00 == pytest.approx(100.0, rel=1e-4)
+    assert y_02 == pytest.approx(100.0 * 1.0 / 1.2, rel=1e-3)
+    assert y_05 == pytest.approx(100.0 * 1.0 / 1.5, rel=1e-3)
+    assert y_05 < y_02 < y_00
+
+    fig_clip, rec_clip = plot_apodization(
+        spectra, lbs, [3.68, 3.78], "TMB OMe", regions=[[3.65, 3.81]], ymax=120.0,
+    )
+    assert rec_clip["clipped"] is True
+    assert rec_clip["panels"][0]["clipped"] is True
+    assert rec_clip["panels"][1]["clipped"] is False
+    assert "vertically clipped above 120" in fig_clip.axes[0].texts[0].get_text()
+    assert "no vertical clipping" in fig_clip.axes[1].texts[0].get_text()
+    for s, orig in zip(spectra, originals):
+        np.testing.assert_array_equal(s.signal, orig)
+    write_json(tmp_path / "apod_scale.json", rec_clip)
+    fig_clip.savefig(tmp_path / "apod_clip.png")

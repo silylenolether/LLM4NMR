@@ -12,7 +12,9 @@ from .prediction import DEFAULT_CONFORMERS, DEFAULT_TEMPERATURE_K, ENGINES, WORK
 from .storage import read_json, write_json, save_spectrum, load_spectrum, versions
 
 RECIPE_KEYS = {"source", "mode", "processing", "sample", "plot_options", "plot_regions", "annotations",
-               "measurements", "correlations", "excluded", "exclusion_reason"}
+               "measurements", "correlations", "apodization", "excluded", "exclusion_reason"}
+APODIZATION_KEYS = {"lb_hz", "reference_lb_hz", "reference_window", "reference_name",
+                    "lock_calibration", "check_rephase", "resolution_regions", "plot_regions", "ymax"}
 MODES = ("1d", "cosy", "hsqc", "hmbc")
 
 
@@ -53,6 +55,8 @@ def run_processing(recipe_path, output=None, run_id=None):
     recipe_path = Path(recipe_path).resolve()
     recipe = known_keys(read_json(recipe_path), RECIPE_KEYS, "recipe", required={"source", "mode", "processing"})
     known_keys(recipe.get("plot_options", {}), {"map_name", "contour_fraction", "region"}, "plot_options")
+    if recipe.get("apodization") is not None:
+        known_keys(recipe["apodization"], APODIZATION_KEYS, "apodization")
     if recipe.get("excluded", False):
         raise ValueError("This acquisition is excluded: " + recipe.get("exclusion_reason", "not specified"))
     source = (recipe_path.parent / recipe["source"]).resolve()
@@ -158,6 +162,115 @@ def run_correlations(spectrum_path, recipe_path, output=None):
     return destination
 
 
+def _flatten_apodization_row(row):
+    flat = {"lb_hz": row["lb_hz"], "noise_std_mad": row["noise_std_mad"]}
+    if row.get("rephase_check") is not None:
+        rc = row["rephase_check"]
+        flat["rephase_passed"] = rc["passed"]
+        flat["rephase_shift_diff_hz"] = rc.get("shift_diff_hz")
+        flat["rephase_max_phase_diff_deg"] = rc.get("max_phase_diff_deg")
+    for label, item in row["integrals"].items():
+        for k in ("net_area", "normalized_H", "sensitivity_span_H",
+                  "fwhm_apparent_hz", "height_above_baseline", "height_to_noise"):
+            flat[f"integral.{label}.{k}"] = item[k]
+    for flabel, fit in row["fits"].items():
+        flat[f"fit.{flabel}.converged"] = fit["converged"]
+        flat[f"fit.{flabel}.warning_count"] = len(fit["warnings"])
+        for clabel, comp in fit["components"].items():
+            for k in ("area", "included_area", "total_area", "fwhm_hz",
+                      "gaussian_fwhm_hz", "height_above_baseline", "height_to_noise"):
+                flat[f"fit.{flabel}.{clabel}.{k}"] = comp[k]
+    for rlabel, res in row["resolution"].items():
+        for k in ("peak_count", "valley_to_peak", "dip_depth_to_noise", "ambiguous_extra_maxima"):
+            flat[f"resolution.{rlabel}.{k}"] = res[k]
+    return flat
+
+
+def run_apodization(recipe_path, output=None, *, lb_hz=None, reference_window=None,
+                    reference_name=None, unlocked=False, rephase_check=False):
+    from .apodization import compare_apodization
+    recipe_path = Path(recipe_path).resolve()
+    recipe = known_keys(read_json(recipe_path), RECIPE_KEYS, "recipe", required={"source", "mode", "processing"})
+    raw_apod = recipe.get("apodization")
+    apod = known_keys({} if raw_apod is None else raw_apod, APODIZATION_KEYS, "apodization")
+    if recipe.get("excluded", False):
+        raise ValueError("This acquisition is excluded: " + recipe.get("exclusion_reason", "not specified"))
+    source = (recipe_path.parent / recipe["source"]).resolve()
+    if "CL-022-090926-1Col11to12" in source.name:
+        raise ValueError("This acquisition was withdrawn as incorrectly sampled; excluded from toolkit processing")
+    if recipe["mode"] != "1d":
+        raise ValueError("Apodization comparison requires mode '1d'")
+    lbs = lb_hz if lb_hz is not None else apod.get("lb_hz")
+    if lbs is None:
+        raise ValueError("Specify apodization.lb_hz in the recipe or pass --lb")
+    lock_cal = False if unlocked else apod.get("lock_calibration", True)
+    do_rephase = True if rephase_check else apod.get("check_rephase", False)
+    ref_win = reference_window if reference_window is not None else apod.get("reference_window")
+    ref_name = reference_name if reference_name is not None else apod.get("reference_name", "Reference")
+    regions = apod.get("plot_regions", recipe.get("plot_regions"))
+    ymax = apod.get("ymax")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    dest_path = Path(output or recipe_path.parent / "runs" / source.stem / f"apodize_{stamp}").resolve()
+    if dest_path.exists():
+        raise FileExistsError(dest_path)
+    result = compare_apodization(
+        source,
+        recipe["processing"],
+        lbs,
+        measurement_settings=recipe.get("measurements"),
+        reference_lb_hz=apod.get("reference_lb_hz"),
+        lock_calibration=lock_cal,
+        check_rephase=do_rephase,
+        resolution_regions=apod.get("resolution_regions"),
+    )
+    fig = None
+    scale_record = None
+    if ref_win is not None:
+        import matplotlib
+        matplotlib.use("Agg")
+        from .plotting import plot_apodization
+        fig, scale_record = plot_apodization(
+            result["spectra"],
+            result["lb_hz_values"],
+            ref_win,
+            ref_name,
+            regions=regions,
+            ymax=ymax,
+            labels=recipe.get("annotations"),
+            title=source.stem,
+        )
+    try:
+        destination = _new_directory(dest_path)
+        write_json(destination / "recipe.json", recipe)
+        write_json(destination / "comparison.json", {
+            "source": str(source),
+            "recipe_source": str(recipe_path),
+            "lb_hz_values": result["lb_hz_values"],
+            "reference_lb_hz": result["reference_lb_hz"],
+            "locked": result["locked"],
+            "calibration": result["calibration"],
+            "rows": result["rows"],
+            "scale": scale_record,
+            "versions": versions(),
+        })
+        _csv(destination / "comparison.csv", [_flatten_apodization_row(r) for r in result["rows"]])
+        if fig is not None:
+            _savefig(fig, destination / "comparison.png")
+            fig = None
+        for lb_val, spec in zip(result["lb_hz_values"], result["spectra"]):
+            spec.metadata.update(sample=recipe.get("sample", {}), recipe_source=str(recipe_path))
+            lb_dir = destination / f"lb_{lb_val:g}"
+            if lb_dir.exists():
+                lb_dir = destination / f"lb_{lb_val!r}"
+            _new_directory(lb_dir)
+            save_spectrum(lb_dir / "spectrum.npz", spec)
+    finally:
+        if fig is not None:
+            import matplotlib.pyplot as plt
+            plt.close(fig)
+    return destination
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="NMR processing, measurement and viewing for LLM4NMR")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -191,6 +304,16 @@ def build_parser():
     p.add_argument("--recipe", type=Path, required=True)
     p.add_argument("--out", type=Path)
     p.add_argument("--run", help="Optional name for the new run")
+    p = sub.add_parser("apodize", help="Compare 1D line broadenings into a new directory")
+    p.add_argument("--recipe", type=Path, required=True)
+    p.add_argument("--lb", nargs="+", type=float, dest="lb_hz", help="Candidate line broadenings in Hz")
+    p.add_argument("--reference-window", nargs=2, type=float, metavar=("LO", "HI"),
+                   help="Reference ppm window for common-scale overlay (min-lb peak = 100)")
+    p.add_argument("--reference-name", help="Display label for the height reference peak")
+    p.add_argument("--unlocked", action="store_true", help="Re-phase and re-reference each lb_hz independently")
+    p.add_argument("--rephase-check", action="store_true",
+                   help="Compare locked calibration against independent unlocked re-phasing")
+    p.add_argument("--out", type=Path, help="New output directory")
     p = sub.add_parser("measure", help="Measure a processed spectrum into a new directory")
     p.add_argument("spectrum", type=Path)
     p.add_argument("--recipe", type=Path, required=True)
@@ -225,6 +348,16 @@ def main(argv=None):
             print(json.dumps(inspect_jdf(args.source), indent=2, default=json_default))
         elif args.command == "process":
             print(run_processing(args.recipe, args.out, args.run))
+        elif args.command == "apodize":
+            print(run_apodization(
+                args.recipe,
+                args.out,
+                lb_hz=args.lb_hz,
+                reference_window=args.reference_window,
+                reference_name=args.reference_name,
+                unlocked=args.unlocked,
+                rephase_check=args.rephase_check,
+            ))
         elif args.command == "predict":
             dest = run_prediction(smiles=args.smiles, structure=args.structure, batch=args.batch, engine=args.engine,
                                   solvent=args.solvent, conformers=args.conformers, temperature_k=args.temperature_k,

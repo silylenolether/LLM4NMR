@@ -141,3 +141,99 @@ def test_heteronuclear_plot_has_independent_carbon_limits(tmp_path, monkeypatch,
     assert main(["plot", str(source), *region_args,
                  "--out", str(tmp_path / "plot.png")]) == 0
     assert limits == [expected]
+
+
+def test_apodize_cli_exports_bundle_and_refuses_existing_out(tmp_path, monkeypatch, capsys):
+    import csv
+    from nmrtoolkit import apodization
+    from nmrtoolkit.reading import JDFData
+    from nmrtoolkit.storage import load_spectrum
+
+    n_acq, sw, obs, carrier = 4096, 2000.0, 500.0, 3.5
+    t = np.arange(n_acq) / sw
+    fid = (2.0 * np.exp((-np.pi * 1.2 + 2j * np.pi * (2.0 - carrier) * obs) * t)
+           + np.exp((-np.pi * 0.9 + 2j * np.pi * (3.73 - 0.375 / obs - carrier) * obs) * t)
+           + np.exp((-np.pi * 0.9 + 2j * np.pi * (3.73 + 0.375 / obs - carrier) * obs) * t)
+           + 0.002 * np.exp(2j * np.pi * 311.0 * t))
+    data = JDFData({}, {"x_freq": obs * 1e6, "x_sweep": sw, "x_offset": carrier},
+                   fid, {"mode": "1d_fid", "source_sha256": "cli_apod_sha", "source_filename": "input.jdf"})
+    monkeypatch.setattr(apodization, "read_jdf", lambda _: data)
+
+    recipe_path = tmp_path / "recipe.json"
+    recipe_path.write_text(json.dumps({
+        "source": "input.jdf",
+        "mode": "1d",
+        "sample": {"identifier": "CL-049-synth"},
+        "processing": {"skip": 0, "lb_hz": 0.2, "nfft": 8192},
+        "measurements": {
+            "peaks": {"noise_regions": [[1.55, 1.72], [4.5, 4.8]], "snr": 8},
+            "integrals": [{
+                "label": "ref",
+                "region": [1.92, 2.08],
+                "baseline_regions": [[1.75, 1.85], [2.15, 2.25]],
+                "protons": 3,
+            }],
+            "normalization": {"reference": "ref", "protons": 3},
+        },
+        "apodization": {
+            "lb_hz": [0.5, 0.0, 0.2],
+            "reference_lb_hz": 0.2,
+            "reference_window": [1.94, 2.06],
+            "reference_name": "TMB",
+            "resolution_regions": [{"label": "doublet", "region": [3.72, 3.74]}],
+            "plot_regions": [[3.70, 3.76]],
+        },
+    }))
+
+    out_dir = tmp_path / "apod_out"
+    args = ["apodize", "--recipe", str(recipe_path), "--rephase-check", "--out", str(out_dir)]
+    assert main(args) == 0
+    assert (out_dir / "comparison.json").is_file()
+    assert (out_dir / "comparison.csv").is_file()
+    assert (out_dir / "comparison.png").is_file() and (out_dir / "comparison.png").stat().st_size > 5000
+
+    comp = json.loads((out_dir / "comparison.json").read_text(encoding="utf-8"))
+    assert comp["lb_hz_values"] == [0.5, 0.0, 0.2]
+    assert comp["reference_lb_hz"] == 0.2
+    assert comp["locked"] is True
+    assert comp["scale"]["reference_lb_hz"] == 0.0
+    assert len(comp["rows"]) == 3
+
+    with (out_dir / "comparison.csv").open(encoding="utf-8") as f:
+        csv_rows = list(csv.DictReader(f))
+    assert [float(r["lb_hz"]) for r in csv_rows] == [0.5, 0.0, 0.2]
+    assert "integral.ref.fwhm_apparent_hz" in csv_rows[0]
+    assert "resolution.doublet.valley_to_peak" in csv_rows[0]
+
+    npz_files = sorted(out_dir.glob("lb_*/spectrum.npz"))
+    assert [p.parent.name for p in npz_files] == ["lb_0", "lb_0.2", "lb_0.5"]
+    loaded = load_spectrum(out_dir / "lb_0" / "spectrum.npz")
+    assert loaded.metadata["sample"]["identifier"] == "CL-049-synth"
+
+    # Refuses existing --out without modifying prior files.
+    prior_bytes = (out_dir / "comparison.json").read_bytes()
+    assert main(args) == 2
+    assert "nmr:" in capsys.readouterr().err
+    assert (out_dir / "comparison.json").read_bytes() == prior_bytes
+
+    # Exclusion and withdrawn-file guards match run_processing.
+    excl = tmp_path / "excluded.json"
+    excl.write_text(json.dumps({
+        "source": "input.jdf", "mode": "1d", "excluded": True, "exclusion_reason": "bad shim",
+        "processing": {"skip": 0, "lb_hz": 0.2, "nfft": 1024}, "apodization": {"lb_hz": [0.0, 0.2]},
+    }))
+    assert main(["apodize", "--recipe", str(excl), "--out", str(tmp_path / "excl_out")]) == 2
+    assert not (tmp_path / "excl_out").exists()
+
+    # CLI flag overrides (--lb, --unlocked) on a plain 1D recipe without an apodization block.
+    plain = tmp_path / "plain.json"
+    plain.write_text(json.dumps({
+        "source": "input.jdf", "mode": "1d",
+        "processing": {"skip": 0, "lb_hz": 0.2, "nfft": 8192},
+    }))
+    plain_out = tmp_path / "plain_out"
+    assert main(["apodize", "--recipe", str(plain), "--lb", "0.0", "0.4",
+                 "--unlocked", "--out", str(plain_out)]) == 0
+    plain_comp = json.loads((plain_out / "comparison.json").read_text(encoding="utf-8"))
+    assert plain_comp["locked"] is False and plain_comp["scale"] is None
+    assert not (plain_out / "comparison.png").exists()
