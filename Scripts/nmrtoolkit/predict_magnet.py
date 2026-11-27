@@ -162,6 +162,9 @@ def _relax(smiles, conformers, base):
     distinct = [relaxed[k] for k in _conformer_utils.deduplicate_positions(mol, [(e, g.positions) for e, g, _ in relaxed])]
     # MagNET costs ~30-40 s per geometry on CPU; sparsely populated conformers are left out.
     ensemble = [c for c in distinct if c[0] - distinct[0][0] <= AIMNET2_WINDOW_KCAL]
+    sites = _conformer_utils.tetrahedral_ch2_sites(mol)
+    for _, geometry, _ in ensemble:
+        geometry.positions = _conformer_utils.canonicalize_ch2_positions(geometry.positions, sites)
     return atoms, ensemble, {"conformers_requested": conformers, "mmff_converged": len(candidates),
                              "aimnet2_relaxed": len(relaxed) + sum(rejected.values()),
                              "aimnet2_rejected": rejected, "aimnet2_distinct": len(distinct),

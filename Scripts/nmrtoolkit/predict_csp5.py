@@ -93,7 +93,9 @@ def _conformers(smiles, count, temperature_k):
     weights /= weights.sum()
     ensemble = [{"conformer_id": cid, "relative_energy_kcal_mol": float(delta), "weight": float(w)}
                 for (_, cid), delta, w in zip(kept, relative, weights)]
-    return mol, [Chem.Mol(mol, confId=cid) for _, cid in kept], weights, ensemble, len(converged), method
+    sites = _conformer_utils.tetrahedral_ch2_sites(mol)
+    conf_mols = [_conformer_utils.canonicalize_ch2_mol(Chem.Mol(mol, confId=cid), sites) for _, cid in kept]
+    return mol, conf_mols, weights, ensemble, len(converged), method
 
 
 def _checked_matrix(result, nucleus, atoms, n_conf, columns=("shift_ppm",)):

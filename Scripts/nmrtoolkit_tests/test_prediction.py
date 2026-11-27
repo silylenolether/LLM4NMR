@@ -362,6 +362,77 @@ def test_symmetry_aware_conformer_deduplication():
         assert proc.returncode == 0, proc.stderr
 
 
+def test_tetrahedral_ch2_canonicalization_prevents_prochiral_index_swaps():
+    import numpy as np
+    from rdkit.Chem import AllChem, rdDepictor
+    from nmrtoolkit import _conformer_utils
+
+    # Styrene oxide: exchanging only the two oxirane CH2 H coordinates (+ proper rotation) canonicalizes back
+    # to the identical stereotopic H ordering in both Mol and array paths.
+    epoxide = Chem.AddHs(Chem.MolFromSmiles("c1ccc([C@H]2CO2)cc1"))
+    assert AllChem.EmbedMolecule(epoxide, randomSeed=42) == 0
+    AllChem.MMFFOptimizeMolecule(epoxide, maxIters=2000)
+    sites = _conformer_utils.tetrahedral_ch2_sites(epoxide)
+    assert len(sites) == 1
+    n0, n1, h0, h1 = sites[0]
+
+    rng = np.random.default_rng(7)
+    rotation, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+    rotation *= np.sign(np.linalg.det(rotation))
+
+    base_xyz = epoxide.GetConformer(0).GetPositions().copy()
+    swapped_xyz = base_xyz.copy()
+    swapped_xyz[[h0, h1]] = swapped_xyz[[h1, h0]]
+    rotated_swapped_xyz = swapped_xyz @ rotation.T + np.array([1.2, -0.7, 2.4])
+    assert (_conformer_utils._signed_det6(base_xyz[n0], base_xyz[n1], base_xyz[h0], base_xyz[h1])
+            * _conformer_utils._signed_det6(rotated_swapped_xyz[n0], rotated_swapped_xyz[n1],
+                                            rotated_swapped_xyz[h0], rotated_swapped_xyz[h1])) < 0
+
+    canon_a = _conformer_utils.canonicalize_ch2_positions(base_xyz, sites)
+    canon_b = _conformer_utils.canonicalize_ch2_positions(rotated_swapped_xyz, sites)
+    unrotated_b = (canon_b - np.array([1.2, -0.7, 2.4])) @ rotation
+    assert np.allclose(canon_a, unrotated_b, atol=1e-12)
+    assert np.array_equal(_conformer_utils.canonicalize_ch2_positions(canon_a, sites), canon_a)
+
+    mol_copy = Chem.Mol(epoxide)
+    conf2 = Chem.Conformer(epoxide.GetNumAtoms())
+    for idx, pos in enumerate(swapped_xyz):
+        conf2.SetAtomPosition(idx, (float(pos[0]), float(pos[1]), float(pos[2])))
+    cid2 = mol_copy.AddConformer(conf2, assignId=True)
+    _conformer_utils.canonicalize_ch2_mol(mol_copy)
+    assert np.allclose(mol_copy.GetConformer(0).GetPositions(), canon_a, atol=1e-12)
+    assert np.allclose(mol_copy.GetConformer(cid2).GetPositions(), canon_a, atol=1e-12)
+
+    # Multi-CH2 chiral cage (camphor) embeds mixed H signs across conformers; canonicalization aligns every site.
+    camphor = Chem.AddHs(Chem.MolFromSmiles("CC1(C)[C@@H]2CC[C@@]1(C)C(=O)C2"))
+    params = AllChem.ETKDGv3()
+    params.randomSeed = 42
+    AllChem.EmbedMultipleConfs(camphor, numConfs=10, params=params)
+    camphor_sites = _conformer_utils.tetrahedral_ch2_sites(camphor)
+    assert len(camphor_sites) == 3
+    assert any(
+        {
+            _conformer_utils._signed_det6(*(camphor.GetConformer(cid).GetPositions()[k] for k in site)) > 0
+            for cid in range(camphor.GetNumConformers())
+        } == {True, False}
+        for site in camphor_sites
+    )
+    _conformer_utils.canonicalize_ch2_mol(camphor, camphor_sites)
+    for cid in range(camphor.GetNumConformers()):
+        pos = camphor.GetConformer(cid).GetPositions()
+        for n0, n1, h0, h1 in camphor_sites:
+            assert _conformer_utils._signed_det6(pos[n0], pos[n1], pos[h0], pos[h1]) > 1.0
+
+    # Trigonal =CH2 alkenes are excluded, and planar 2D (zero-volume) CH2 coordinates are left unchanged.
+    styrene = Chem.AddHs(Chem.MolFromSmiles("C=Cc1ccccc1"))
+    assert _conformer_utils.tetrahedral_ch2_sites(styrene) == []
+    flat = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    rdDepictor.Compute2DCoords(flat)
+    flat_before = flat.GetConformer(0).GetPositions().copy()
+    _conformer_utils.canonicalize_ch2_mol(flat)
+    assert np.array_equal(flat.GetConformer(0).GetPositions(), flat_before)
+
+
 def test_structure_file_and_engine_failure_recording(tmp_path, monkeypatch, capsys):
     source = tmp_path / "carbon.mol"
     Chem.MolToMolFile(Chem.MolFromSmiles("C"), str(source))
