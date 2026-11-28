@@ -12,29 +12,35 @@ Agent-orchestrated NMR analysis framework and Python toolkit for reaction mixtur
 
 ## Capability Showcase
 
-The two-step progression below—assaying a commercial 5-hydroxypentan-2-one feedstock prior to silylation and analyzing the resulting 15.9 g crude TBS protection—illustrates how spectrum processing, 2D editing, overlap deconvolution, and shift prediction combine in one workflow.
+Each example below illustrates the end-to-end transformation from raw spectrometer data or an unlabeled structural hypothesis into a quantitative or structural conclusion where routine manual inspection is prone to error.
 
-### 1. Continuous 1D qNMR & Candidate Species Evaluation
+### 1. 1D Processing & Multi-Component Mixture Assay
 
-<img src="Docs/assets/feedstock_1d_qnmr.png" alt="Continuous 1D 1H NMR assay and sensitivity expansion of 5-hydroxypentan-2-one feedstock" width="860">
+<img src="Docs/assets/cap1_1d_qnmr_progression.png" alt="From raw JEOL FID and FIR-skewed FFT to WLS-phased color-coded 1D qNMR spectrum" width="860">
 
-<img src="Docs/assets/feedstock_candidates.png" alt="Observed and candidate structures with 1H and 13C chemical shifts" width="860">
+<img src="Docs/assets/cap1_feedstock_structures.png" alt="Color-coded observed and ruled-out feedstock candidate structures with 1H and 13C shifts" width="860">
 
-*5-Hydroxypentan-2-one feedstock in CDCl₃ (500 MHz, internal standard 1,3,5-trimethoxybenzene / TMB). Continuous chemical-shift axes pair an unclipped overview with a 13× sensitivity expansion (▲ marks vertically clipped peaks), resolving open-chain alcohol M (**32 mg, 312 µmol**, `67 wt%`), cyclic ketal dimer K (**9.8 mg, 53 µmol**, `21 wt%`), trace acetals, and an unassigned 1.48 ppm methyl-like singlet. Shift-labeled RDKit depictions (`δH` over `(δC)`, `?` for tentative sites) compare supported species M and K against the published cyclic hemiketal monomer.*
+*Commercial 5-hydroxypentan-2-one feedstock in CDCl₃ (500 MHz, internal standard 1,3,5-trimethoxybenzene / TMB). Exact JEOL FIR group-delay compensation and five-anchor WLS phase refinement convert the dispersive raw FFT into a pure-absorption continuous spectrum. Whereas a nominal 92% supplier certificate treats monomer and oligomers together, species-resolved qNMR reveals only `67 wt%` reactive open-chain alcohol M (**32 mg, 312 µmol**) alongside `21 wt%` unreactive cyclic ketal dimer K (**9.8 mg, 53 µmol**) before running a multi-gram protection, while signed HSQC (`δC 26.9` vs published `14.9 ppm`) rules out the cyclic hemiketal monomer for the 1.48 ppm singlet.*
 
-### 2. Multiplicity-Edited 2D NUS HSQC & Voigt Satellite Deconvolution
+### 2. Quantitative Overlap & Hidden Satellite Deconvolution
 
-<img src="Docs/assets/hsqc_and_voigt_fits.png" alt="Signed multiplicity-edited NUS HSQC and Voigt/satellite overlap fits" width="860">
+<img src="Docs/assets/cap2_overlap_deconvolution.png" alt="Voigt overlap deconvolution and frozen TMB 13C satellite subtraction giving 1% cross-site qNMR agreement" width="860">
 
-*Top (feedstock): Phase-sensitive multiplicity-edited NUS HSQC separates positive CH/CH₃ (solid blue) from negative CH₂ (dashed orange), placing the unassigned 1.48 ppm singlet at ¹³C `26.9 ppm`—12 ppm downfield of the published cyclic monomer at 14.9 ppm—while resolving an oxygenated CH₂ at 3.96 / 67.6 ppm. Bottom (crude TBS protection): Voigt deconvolution separates overlapping silyl tert-butyl peaks, and a frozen out-of-window template subtracts the underlying TMB OMe ¹³C satellite from the product CH₂OTBS triplet.*
+*Crude TBS-protection mixture in CDCl₃. Naive window integration overcounts product tert-butyl intensity by +21% due to flanking silanol/disiloxane byproducts, while the product CH₂OTBS triplet (`3.61 ppm`) sits directly over the downfield ¹³C satellite of TMB OMe. Shared-shim Voigt deconvolution and a zero-free-parameter frozen satellite template bring all four independent product backbone resonances into `±1.0%` agreement (**11.27 mg, 52.1 µmol**, `71.8 wt%`).*
 
-### 3. Forward Shift Prediction & Executive Species Accounting
+### 3. 2D NUS Reconstruction & Ring-Closure Elucidation
 
-<img src="Docs/assets/product_shift_predictions.png" alt="Measured vs CSP5 and CASCADE-2.0 predicted shifts on protected ketone P" width="860">
+<img src="Docs/assets/cap3_2d_nus_elucidation.png" alt="50% NUS schedule FFT vs complex L1 FISTA HMBC proving 5-membered over 7-membered cyclic enol-ether closure" width="860">
 
-*Shared-orientation RDKit depictions generated from one atom-indexed `structure.sdf` compare measured shifts on protected ketone P against solvent-aware `csp5` (¹H MAE `0.03 ppm` across 29 benchmarked sites) and `cascade` (¹³C GPR) after topological and rotational equivalence averaging.*
+*Claisen-like lactone coupling side product (50% NUS HMBC, 500/126 MHz). Strong γ-butyrolactone (GBL) indirect-dimension sampling ridges obscure weak long-range carbonyl joins in the raw zero-filled NUS transform. Dual-threshold complex L1 FISTA reconstruction cleanly resolves three-bond correlations from ring OCH₂ (`4.20 → C 176.6`) and external-arm CH₂ (`2.42 / 1.78 → C 200.0`), establishing the 5-membered cyclic enol-ether ketone and ruling out the 7-membered closure isomer while auditing and rejecting one-bond ¹³C breakthrough.*
 
-Each experiment concludes in one structured reaction report ([Analysis/report_template.md](Analysis/report_template.md)) leading with mass-first qNMR accounting, bulk scaling, diagnostic evidence, and explicit four-tier assignment confidence (**Confirmed**, **Supported**, **Tentative**, **Unidentified**):
+### 4. Forward ML Shift Prediction & Executive Species Accounting
+
+<img src="Docs/assets/cap4_forward_prediction.png" alt="Blank structure hypothesis through CSP5 conformer/symmetry prediction to verified measured NMR match" width="860">
+
+*Starting from an unlabeled 2D candidate hypothesis, `nmrtoolkit predict` embeds 3D conformers, runs isolated local `csp5` (`¹H`/`¹³C`) and `cascade` (`¹³C`) models, and maps symmetry-averaged shifts onto a canonical CoordGen structure (`0.01 ppm` ¹H MAE on protected ketone P; `0.03 ppm` across 29 benchmarked project sites).*
+
+Every experiment concludes in one structured report ([Analysis/report_template.md](Analysis/report_template.md)) leading with mass-first qNMR accounting, bulk scaling, diagnostic evidence, and explicit four-tier assignment confidence (**Confirmed**, **Supported**, **Tentative**, **Unidentified**):
 
 | Species / marker | Aliquot (15.7 mg) | Bulk crude (15.87 g) | Diagnostic evidence | Confidence |
 |---|---:|---:|---|---|
