@@ -26,7 +26,7 @@ Each example below illustrates the end-to-end transformation from raw spectromet
 
 <img src="Docs/assets/cap2_overlap_deconvolution.png" alt="Voigt overlap deconvolution and frozen TMB 13C satellite subtraction giving 1% cross-site qNMR agreement" width="860">
 
-*Crude TBS-protection mixture in CDCl₃. Naive window integration overcounts product tert-butyl intensity by +21% due to flanking silanol/disiloxane byproducts, while the product CH₂OTBS triplet (`3.61 ppm`) sits directly over the downfield ¹³C satellite of TMB OMe. Shared-shim Voigt deconvolution and a zero-free-parameter frozen satellite template bring all four independent product backbone resonances into `±1.0%` agreement (**11.27 mg, 52.1 µmol**, `71.8 wt%`).*
+*Crude TBS-protection mixture in CDCl₃. A default valley-to-valley integral cut on the central tert-butyl peak undercounts product by ~9% due to elevated valley baselines and clipped Lorentzian wings between flanking silanol/disiloxane peaks, while the product CH₂OTBS triplet (`3.61 ppm`) sits directly over the downfield ¹³C satellite of TMB OMe. Shared-shim Voigt deconvolution and a zero-free-parameter frozen satellite template bring all four independent product backbone resonances into `±1.0%` agreement (**11.27 mg, 52.1 µmol**, `71.8 wt%`).*
 
 ### 3. 2D NUS Reconstruction & Ring-Closure Elucidation
 
