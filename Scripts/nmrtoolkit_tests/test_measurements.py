@@ -416,6 +416,8 @@ def test_coupled_single_and_dual_isotope_satellites_and_out_of_window_fixed_pare
     ({"region": [1, 2], "components": [{"label": "a", "center_ppm": 1.5, "fixed": True, "area": 1.0}]}, "gaussian_fwhm_hz"),
     ({"region": [1, 2], "components": [{"label": "a", "center_ppm": 1.5, "fixed": True, "shape": "lorentzian",
                                         "area": 1.0, "gaussian_fwhm_hz": 1.4}]}, "lorentzian"),
+    ({"region": [1, 2], "components": [{"label": "a", "center_ppm": 1.5, "multiplicity": "d", "j_hz": [7.0],
+                                        "fixed_j": True, "j_bounds_hz": [1.0, 2.0]}]}, "fixed_j=True"),
     ({"region": [1, 2], "components": [{"label": "a", "center_ppm": 1.5, "satellites": []}]}, "nonempty"),
     ({"region": [1, 2], "components": [{"label": "a", "center_ppm": 1.5,
       "satellites": [{"j_hz": 140.0, "total_fraction": 0.6}, {"j_hz": 7.0, "total_fraction": 0.5}]}]}, "less than 1"),

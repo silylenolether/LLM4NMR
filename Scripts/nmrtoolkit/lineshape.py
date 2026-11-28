@@ -209,6 +209,8 @@ def fit_lineshape(spectrum, config):
             width_slot = free_slot(f"{label}.fwhm_hz", width, w_bounds)
 
         if fixed_j:
+            if not fixed and "j_bounds_hz" in spec and spec["j_bounds_hz"] is not None:
+                raise ValueError(f"{label} with fixed_j=True cannot specify j_bounds_hz")
             j_slots = [fixed_slot(j) for j in js]
         else:
             jb = np.asarray(spec.get("j_bounds_hz", [0.1, 30.0]), dtype=float)

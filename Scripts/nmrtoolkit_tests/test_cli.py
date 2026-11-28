@@ -225,15 +225,19 @@ def test_apodize_cli_exports_bundle_and_refuses_existing_out(tmp_path, monkeypat
     assert main(["apodize", "--recipe", str(excl), "--out", str(tmp_path / "excl_out")]) == 2
     assert not (tmp_path / "excl_out").exists()
 
-    # CLI flag override (--lb) on a plain 1D recipe without an apodization block.
+    # CLI flag override (--lb) on a plain 1D recipe without an apodization block,
+    # including nearby floats that collide under 6-digit :g formatting.
     plain = tmp_path / "plain.json"
     plain.write_text(json.dumps({
         "source": "input.jdf", "mode": "1d",
         "processing": {"skip": 0, "lb_hz": 0.2, "nfft": 8192},
     }))
     plain_out = tmp_path / "plain_out"
-    assert main(["apodize", "--recipe", str(plain), "--lb", "0.0", "0.4",
+    assert main(["apodize", "--recipe", str(plain), "--lb", "0.0", "0.1234567", "0.123457",
                  "--out", str(plain_out)]) == 0
     plain_comp = json.loads((plain_out / "comparison.json").read_text(encoding="utf-8"))
     assert plain_comp["calibration"]["calibration_lb_hz"] == 0.2 and plain_comp["scale"] is None
+    assert [p.parent.name for p in sorted(plain_out.glob("lb_*/spectrum.npz"))] == [
+        "lb_0", "lb_0.1234567", "lb_0.123457",
+    ]
     assert not (plain_out / "comparison.png").exists()

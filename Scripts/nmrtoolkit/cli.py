@@ -243,10 +243,8 @@ def run_apodization(recipe_path, output=None, *, lb_hz=None, reference_window=No
             fig = None
         for lb_val, spec in zip(result["lb_hz_values"], result["spectra"]):
             spec.metadata.update(sample=recipe.get("sample", {}), recipe_source=str(recipe_path))
-            lb_dir = destination / f"lb_{lb_val:g}"
-            if lb_dir.exists():
-                lb_dir = destination / f"lb_{lb_val!r}"
-            _new_directory(lb_dir)
+            lb_tag = int(lb_val) if float(lb_val).is_integer() else repr(float(lb_val))
+            lb_dir = _new_directory(destination / f"lb_{lb_tag}")
             save_spectrum(lb_dir / "spectrum.npz", spec)
     finally:
         if fig is not None:

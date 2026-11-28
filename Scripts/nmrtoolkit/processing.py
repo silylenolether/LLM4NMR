@@ -233,7 +233,12 @@ def locked_calibration(spectrum):
         return _validate_calibration(diagnostics["calibration"])
     source_info = meta.get("source", {})
     settings = meta.get("settings", {})
-    dsp = diagnostics["digital_filter_phase"]
+    if (dsp := diagnostics.get("digital_filter_phase")) is not None:
+        skip_val, use_dsp = dsp["skipped_points"], dsp["applied"]
+    elif "skip" in settings and settings["skip"] != "digital_filter":
+        skip_val, use_dsp = integer(settings["skip"], "skip", 0), False
+    else:
+        raise ValueError("locked_calibration requires digital_filter_phase or an explicit integer settings.skip")
     nfft = integer(settings["nfft"], "nfft", 2)
     if nfft != len(spectrum.ppm):
         raise ValueError("locked_calibration requires settings.nfft to match len(spectrum.ppm)")
@@ -245,8 +250,8 @@ def locked_calibration(spectrum):
     filename = source_info.get("source_filename") or "spectrum"
     return _validate_calibration({
         "source_sha256": source_info.get("source_sha256"),
-        "skip": dsp["skipped_points"],
-        "digital_filter": dsp["applied"],
+        "skip": skip_val,
+        "digital_filter": use_dsp,
         "nfft": nfft,
         "p0_deg": init_phase["p0_deg"],
         "p1_deg": init_phase["p1_deg"],

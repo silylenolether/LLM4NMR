@@ -507,6 +507,28 @@ def test_locked_calibration_rejects_conflicts_and_mismatched_provenance(monkeypa
         processing.process_1d("synth.jdf", {"skip": "digital_filter", "lb_hz": 0.0, "nfft": 128, "calibration": cal_dsp})
 
 
+def test_locked_calibration_recovers_saved_spectra_without_digital_filter_phase():
+    x = np.linspace(0.0, 8.0, 128)
+    legacy_spec = processing.Spectrum1D(x, np.ones(128, dtype=complex), 500.0, "1H", {
+        "source": {"source_sha256": "legacy_sha", "source_filename": "old.jdf"},
+        "settings": {"skip": 19, "lb_hz": 0.25, "nfft": 128},
+        "diagnostics": {
+            "initial_phase": {"method": "acme", "p0_deg": 12.5, "p1_deg": -88.0},
+            "reference": {"shift_ppm": -0.012, "source": "CHCl3"},
+            "anchors": {"phase_line_rad_per_ppm": [0.02, -0.05]},
+        },
+    })
+    cal = locked_calibration(legacy_spec)
+    assert cal["skip"] == 19 and cal["digital_filter"] is False
+    assert cal["shift_ppm"] == -0.012 and cal["phase_line_rad_per_ppm"] == [0.02, -0.05]
+
+    cl047 = ROOT / "Analysis/CL-047/processing/spectrum.npz"
+    if cl047.exists():
+        from nmrtoolkit.storage import load_spectrum
+        cal_047 = locked_calibration(load_spectrum(cl047))
+        assert cal_047["skip"] == 19 and cal_047["digital_filter"] is False
+
+
 def test_gbl_real_1d_digital_filter_shifts_acme_p1_and_preserves_carrier_phase():
     path = ROOT / "RawSpectra/CL-000-092426-gammalactone_PROTON-2-1.jdf"
     if not path.exists():
