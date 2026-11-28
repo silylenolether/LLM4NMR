@@ -166,6 +166,8 @@ def test_fixed_dd_and_nonconvergence_warnings():
     ({"couplings": [{"peaks_ppm": [1, 1]}]}, "distinct"),
     ({"integrals": [{"label": "x", "region": [1, 2]}]}, "baseline_regions"),
     ({"normalization": {"reference": "missing", "protons": 1}}, "reference"),
+    ({"integrals": [{"label": "r", "region": [1, 2], "baseline_regions": [[.2, .5], [2.5, 2.8]]}],
+      "normalization": {"reference": "r", "protons": True}}, "protons"),
     ({"boundary_shift_ppm": -1}, "boundary_shift"),
     ({"fits": [{"region": [1, 2], "components": [{"label": "x", "center_ppm": 1.5, "multiplicity": "t"}]}]}, "j_hz"),
     ({"fits": [{"region": [1, 2], "components": [{"label": "x", "center_ppm": 1.5,
@@ -418,6 +420,9 @@ def test_coupled_single_and_dual_isotope_satellites_and_out_of_window_fixed_pare
                                         "area": 1.0, "gaussian_fwhm_hz": 1.4}]}, "lorentzian"),
     ({"region": [1, 2], "components": [{"label": "a", "center_ppm": 1.5, "multiplicity": "d", "j_hz": [7.0],
                                         "fixed_j": True, "j_bounds_hz": [1.0, 2.0]}]}, "fixed_j=True"),
+    ({"region": [1, 2], "components": [{"label": "a", "center_ppm": 1.5, "j_bounds_hz": [5.0, 8.0]}]}, "singlet"),
+    ({"region": [1, 2], "fwhm_bounds_hz": [2.0, 8.0],
+      "components": [{"label": "a", "center_ppm": 1.5, "fwhm_hz": 1.0}]}, "a.fwhm_hz"),
     ({"region": [1, 2], "components": [{"label": "a", "center_ppm": 1.5, "satellites": []}]}, "nonempty"),
     ({"region": [1, 2], "components": [{"label": "a", "center_ppm": 1.5,
       "satellites": [{"j_hz": 140.0, "total_fraction": 0.6}, {"j_hz": 7.0, "total_fraction": 0.5}]}]}, "less than 1"),
@@ -427,6 +432,26 @@ def test_lineshape_contradictions_and_silent_hazards_raise(config, match):
     spec = Spectrum1D(x, 1.0 + lorentz(x, 1.5, 1.0, 1.0), 500.0)
     with pytest.raises(ValueError, match=match):
         fit_lineshape(spec, config)
+
+
+def test_omitted_fwhm_hz_clips_default_into_custom_fwhm_bounds():
+    obs = 500.0
+    x = np.linspace(1.0, 2.0, 4001)
+    spec_broad = Spectrum1D(x, 0.2 + lorentz(x, 1.5, 2.0, 4.5, obs), obs)
+    fit_broad = fit_lineshape(spec_broad, {
+        "shape": "lorentzian", "region": [1.2, 1.8], "fwhm_bounds_hz": [2.0, 10.0],
+        "components": [{"label": "broad", "center_ppm": 1.5}],
+    })
+    assert fit_broad["converged"] and not fit_broad["warnings"]
+    assert fit_broad["components"][0]["fwhm_hz"] == pytest.approx(4.5, rel=1e-4)
+
+    spec_narrow = Spectrum1D(x, 0.2 + lorentz(x, 1.5, 1.0, 0.30, obs), obs)
+    fit_narrow = fit_lineshape(spec_narrow, {
+        "shape": "lorentzian", "region": [1.4, 1.6],
+        "components": [{"label": "narrow", "center_ppm": 1.5, "fwhm_bounds_hz": [0.1, 0.5]}],
+    })
+    assert fit_narrow["converged"] and not fit_narrow["warnings"]
+    assert fit_narrow["components"][0]["fwhm_hz"] == pytest.approx(0.30, rel=1e-4)
 
 
 def test_coarse_grid_included_area_uses_continuous_profile_and_never_exceeds_area():

@@ -14,8 +14,15 @@ def known_keys(mapping, allowed, name, required=()):
 
 
 def integer(value, name, minimum=0):
-    if isinstance(value, (bool, np.bool_)) or not np.isfinite(value) or int(value) != value or value < minimum:
-        raise ValueError(f"{name} must be an integer >= {minimum}")
+    message = f"{name} must be an integer >= {minimum}"
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(message)
+    if isinstance(value, (int, np.integer)):
+        if value < minimum:
+            raise ValueError(message)
+        return int(value)
+    if not isinstance(value, (float, np.floating)) or not np.isfinite(value) or int(value) != value or value < minimum:
+        raise ValueError(message)
     return int(value)
 
 
@@ -38,7 +45,7 @@ def nonnegative(value, name):
     out = finite(value, name)
     if out < 0:
         raise ValueError(f"{name} must be finite and nonnegative")
-    return out
+    return 0.0 if out == 0 else out
 
 
 def positive(value, name):

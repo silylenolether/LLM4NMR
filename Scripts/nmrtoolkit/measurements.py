@@ -165,8 +165,9 @@ def measure(spectrum, recipe):
         if not refs:
             raise ValueError("Normalization reference must name an integral")
         ref = refs[0]
-        protons = float(norm.get("protons", ref["protons"] or 0))
-        if protons <= 0 or not np.isfinite(protons) or ref["net_area"] <= 0:
+        raw_protons = ref["protons"] if norm.get("protons") is None else norm["protons"]
+        protons = positive(raw_protons, "protons") if raw_protons is not None else 0.0
+        if protons <= 0 or ref["net_area"] <= 0:
             raise ValueError("Normalization needs positive reference area and proton count")
         factor = protons / ref["net_area"]
         output["normalization"] = {"reference": ref["label"], "protons": protons, "factor": factor,

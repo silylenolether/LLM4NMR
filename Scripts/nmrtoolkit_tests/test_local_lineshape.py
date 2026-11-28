@@ -187,6 +187,12 @@ def test_comparison_retains_gaussian_bound_warning_and_rejects_bad_inputs():
         bad_cfg = singlet_config(fit_changes={"gaussian_fwhm_hz": 1., "gaussian_fwhm_bounds_hz": bounds})
         with pytest.raises(ValueError, match="gaussian_fwhm_bounds_hz"):
             measurements.compare_lineshapes(Spectrum1D(x, complex_lorentz(x), OBS), bad_cfg)
+    for bad_shape_cfg in (
+        singlet_config(fit_changes={"shape": "pseudo_voigt"}),
+        singlet_config(shape="gaussian"),
+    ):
+        with pytest.raises(ValueError, match="Supported fit shapes"):
+            measurements.compare_lineshapes(Spectrum1D(x, complex_lorentz(x), OBS), bad_shape_cfg)
 
 
 def test_phase_choices_are_mutually_exclusive_and_poor_anchor_propagates():
@@ -264,6 +270,19 @@ def test_compare_lineshapes_pools_voigt_shim_width_and_keeps_fixed_templates_inv
         assert lc["shape"] == expected_shape and vc["shape"] == expected_shape
         assert lc["included_area"] == pytest.approx(vc["included_area"], rel=1e-15)
         np.testing.assert_array_equal(lt["curves"]["components"][name], vt["curves"]["components"][name])
+
+    # Baseline-only comparison when all components have fixed=True allocates no unused Gaussian parameter.
+    all_fixed_cfg = {
+        "region": [1.95, 2.07],
+        "components": tmpl_cfg["components"][1:],
+    }
+    comp_fixed = measurements.compare_lineshapes(Spectrum1D(x, z_t, OBS), all_fixed_cfg)
+    for shape in ("lorentzian", "voigt"):
+        f_res = comp_fixed["fits"][shape]
+        assert f_res["converged"] and not f_res["warnings"]
+        assert f_res["shared_gaussian"] is None
+        assert f_res["diagnostics"]["correlations_available"] is True
+        assert f_res["diagnostics"]["max_baseline_area_correlation"] is None
 
 
 def test_local_phase_propagates_oversampling_factor_to_anchor_uncertainty():

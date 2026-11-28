@@ -201,9 +201,11 @@ def test_anchor_per_coupling_j_bounds_and_q5_default():
             "center": 2.0, "width": 0.05, "kind": "dd", "j_hz": [8.4, 2.3],
             "j_bounds_hz": [[6.0, 11.0], [3.0, 5.0]],
         })
-    # Default j_bounds_hz for q5 is [0.1, 5.0] Hz.
+    # Default j_bounds_hz for q5 is [0.1, 5.0] Hz; singlet anchors reject j_bounds_hz.
     with pytest.raises(ValueError, match="j_bounds_hz"):
         fit_complex_anchor(x, z, obs, {"center": 2.0, "width": 0.05, "kind": "q5", "j_hz": [6.0]})
+    with pytest.raises(ValueError, match="Singlet anchor cannot specify j_bounds_hz"):
+        fit_complex_anchor(x, z, obs, {"center": 2.0, "width": 0.05, "j_bounds_hz": [5.0, 8.0]})
 
 
 @pytest.mark.parametrize("delay", [19.6875, 2.3])
@@ -259,9 +261,20 @@ def test_1d_digital_filter_skip_recovers_zero_phase_even_and_odd_nfft(monkeypatc
 
 def test_1d_digital_filter_and_skip_validation_fail_closed(monkeypatch):
     monkeypatch.setattr(processing, "read_jdf", lambda _: pytest.fail("Invalid skip must fail before read_jdf"))
-    for bad_skip in ["auto", -1, True, 1.5]:
+    for bad_skip in ["auto", -1, True, 1.5, None]:
         with pytest.raises(ValueError, match="skip"):
             processing.process_1d("unused.jdf", {"skip": bad_skip, "lb_hz": 0.0, "nfft": 128})
+    for bad_extra, match in [
+        ({"reference": {}}, "Missing reference"),
+        ({"reference": {"center": 7.25, "width": 0.04, "target_ppm": np.nan}}, "reference.target_ppm"),
+        ({"baseline": {}}, "quiet regions"),
+        ({"baseline": {"degree": 4, "regions": [[0.0, 1.0]]}}, "degree 0–3"),
+        ({"phase": {"method": "bogus"}}, "phase.method"),
+        ({"phase": {"method": "acme", "p0_deg": 45.0}}, "cannot be combined"),
+        ({"anchors": [{"center": 1.0, "width": 0.05}]}, "at least two"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            processing.process_1d("unused.jdf", {"skip": 0, "lb_hz": 0.0, "nfft": 128, **bad_extra})
 
     fid = np.ones(64, dtype=complex)
     for params, df_rec, match in [
@@ -372,6 +385,76 @@ def test_default_weighted_anchors_downweight_noise_and_bound_giant_peak_leverage
     err_wls_deg = abs(np.rad2deg(np.polyval(diag_wls["phase_line_rad_per_ppm"], 7.0)))
     assert err_wls_deg < 0.35 * err_uni_deg
     json.dumps(spec_default.metadata["diagnostics"], allow_nan=False)
+
+    # Scale-free WLS under anchor_sigma_sys_deg=0.0: collapsed weights (including subnormal
+    # x_var=5e-324) fail closed, while separated tiny/extreme-scale anchors keep full precision.
+    true_slope = 0.05
+    exact_anchors = [
+        (3.0, 0.0),
+        (4.0, true_slope),
+        (1.0, true_slope * (1.0 - 3.0) + 0.06),
+        (2.0, true_slope * (2.0 - 3.0) - 0.04),
+    ]
+    sub_fid = sum(
+        np.exp((-np.pi * 2.5 + 2j * np.pi * (c - carrier) * obs) * t + 1j * ph)
+        for c, ph in exact_anchors
+    )
+    sub_data = JDFData({}, {"x_freq": obs * 1e6, "x_sweep": sw, "x_offset": carrier},
+                       sub_fid, {"mode": "1d_fid", "source_sha256": "synth_wls_sub"})
+    monkeypatch.setattr(processing, "read_jdf", lambda _: sub_data)
+
+    real_anchor = processing.fit_complex_anchor
+    call_idx = [0]
+
+    def subnormal_anchor(*args, **kwargs):
+        rec, arrs = real_anchor(*args, **kwargs)
+        k = call_idx[0]
+        call_idx[0] += 1
+        rec["center"], rec["phase_rad"] = exact_anchors[k]
+        rec["phase_std_rad"] = subnormal_stds[k]
+        rec["phase_std_deg"] = float(np.rad2deg(rec["phase_std_rad"]))
+        return rec, arrs
+
+    monkeypatch.setattr(processing, "fit_complex_anchor", subnormal_anchor)
+    two_anchor_cfg = {
+        "skip": 0, "lb_hz": 0.3, "nfft": nfft, "anchor_sigma_sys_deg": 0.0,
+        "anchors": [{"center": 3.0, "width": 0.06}, {"center": 4.0, "width": 0.06}],
+    }
+    for collapsed_stds, err_match in (
+        ([1e-161, 4.4], "collapsed onto one position"),
+        ([1e-9, 4.4], "collapsed onto one position"),
+        ([-0.1, 0.1], "full-rank"),
+    ):
+        call_idx[0] = 0
+        subnormal_stds = collapsed_stds
+        with pytest.raises(ValueError, match=err_match):
+            processing.process_1d("synthetic.jdf", two_anchor_cfg)
+
+    for pair_stds, expected_w in (
+        ([1e-160, 2e-160], [0.8, 0.2]),
+        ([1.6e-162, 2.2e-162], [2.2 ** 2 / (1.6 ** 2 + 2.2 ** 2), 1.6 ** 2 / (1.6 ** 2 + 2.2 ** 2)]),
+        ([1e-200, 2e-200], [0.8, 0.2]),
+        ([1e200, 2e200], [0.8, 0.2]),
+    ):
+        call_idx[0] = 0
+        subnormal_stds = pair_stds
+        spec_pair, _ = processing.process_1d("synthetic.jdf", two_anchor_cfg)
+        diag_pair = spec_pair.metadata["diagnostics"]["anchors"]
+        assert diag_pair["phase_line_rad_per_ppm"] == pytest.approx([true_slope, -3.0 * true_slope], rel=1e-12)
+        assert [a["weight_fraction"] for a in diag_pair["sorted_anchors"]] == pytest.approx(expected_w, rel=1e-12)
+        json.dumps(spec_pair.metadata["diagnostics"], allow_nan=False)
+
+    call_idx[0] = 0
+    subnormal_stds = [1e-160, 1e-160, 1e-2, 1e-2]
+    four_anchor_cfg = {
+        "skip": 0, "lb_hz": 0.3, "nfft": nfft, "anchor_sigma_sys_deg": 0.0,
+        "anchors": [{"center": c, "width": 0.06} for c, _ in exact_anchors],
+    }
+    spec_sub, _ = processing.process_1d("synthetic.jdf", four_anchor_cfg)
+    diag_sub = spec_sub.metadata["diagnostics"]["anchors"]
+    assert diag_sub["phase_line_rad_per_ppm"] == pytest.approx([true_slope, -3.0 * true_slope], rel=1e-12)
+    assert [a["weight_fraction"] for a in diag_sub["sorted_anchors"]] == pytest.approx([0.0, 0.0, 0.5, 0.5])
+    json.dumps(spec_sub.metadata["diagnostics"], allow_nan=False)
 
 
 @pytest.mark.parametrize("cal_nfft,target_nfft", [(4096, 4096), (4096, 8192), (4096, 8193), (4097, 8192)])
@@ -521,6 +604,14 @@ def test_locked_calibration_recovers_saved_spectra_without_digital_filter_phase(
     cal = locked_calibration(legacy_spec)
     assert cal["skip"] == 19 and cal["digital_filter"] is False
     assert cal["shift_ppm"] == -0.012 and cal["phase_line_rad_per_ppm"] == [0.02, -0.05]
+
+    incomplete = processing.Spectrum1D(x, np.ones(128, dtype=complex), 500.0, "1H", {
+        "source": {"source_sha256": "legacy_sha"},
+        "settings": {"skip": 19, "lb_hz": 0.25, "nfft": 128},
+        "diagnostics": {},
+    })
+    with pytest.raises(ValueError, match="initial_phase"):
+        locked_calibration(incomplete)
 
     cl047 = ROOT / "Analysis/CL-047/processing/spectrum.npz"
     if cl047.exists():

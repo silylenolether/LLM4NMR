@@ -136,7 +136,7 @@ def test_valley_to_peak_resolves_close_doublet_at_zero_lb_and_merges_at_half_hz(
 def test_compare_apodization_validates_settings_before_reading_jdf(monkeypatch):
     monkeypatch.setattr(apodization, "read_jdf", lambda _: pytest.fail("Invalid inputs must fail before read_jdf"))
     valid_proc = {"skip": 20, "lb_hz": 0.3, "nfft": 1024}
-    for bad_lbs in [[], [0.0, 0.0], [-0.1], [True], "0.3", [np.nan]]:
+    for bad_lbs in [[], [0.0, 0.0], [-0.0, 0.0], [-0.1], [True], "0.3", [np.nan]]:
         with pytest.raises(ValueError, match="lb_hz"):
             compare_apodization("unused.jdf", valid_proc, bad_lbs)
     with pytest.raises(ValueError, match="calibration"):
@@ -154,3 +154,10 @@ def test_compare_apodization_validates_settings_before_reading_jdf(monkeypatch):
         compare_apodization("unused.jdf", valid_proc, [0.0, 0.3],
                             resolution_regions=[{"label": "dup", "region": [1.0, 2.0]},
                                                 {"label": "dup", "region": [2.0, 3.0]}])
+
+    # Omitting skip defaults to 'digital_filter' and surfaces fir_correction errors cleanly on non-FIR JDFs.
+    non_fir = JDFData({}, {"x_freq": 500e6, "x_sweep": 2000.0, "x_offset": 4.0, "digital_filter": "FALSE"},
+                      np.ones(64, dtype=complex), {"mode": "1d_fid", "source_sha256": "nofir"})
+    monkeypatch.setattr(apodization, "read_jdf", lambda _: non_fir)
+    with pytest.raises(ValueError, match="active digital_filter"):
+        compare_apodization("nofir.jdf", {"lb_hz": 0.3, "nfft": 128}, [0.0, 0.3])

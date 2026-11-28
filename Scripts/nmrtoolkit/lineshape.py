@@ -41,10 +41,14 @@ def _flag(value, name):
 
 
 def validate_fit_config(fit):
-    """Validate fit/component/satellite keys before reading raw data."""
+    """Validate fit/component/satellite keys and shapes before reading raw data."""
     known_keys(fit, FIT_KEYS, "fit", required={"region", "components"})
+    if fit.get("shape", "voigt") not in ("lorentzian", "voigt"):
+        raise ValueError("Supported fit shapes are lorentzian and voigt")
     for comp in fit["components"]:
         known_keys(comp, COMPONENT_KEYS, "fit component", required={"label", "center_ppm"})
+        if comp.get("shape", "voigt") not in ("lorentzian", "voigt"):
+            raise ValueError("Supported fit shapes are lorentzian and voigt")
         if (sats := comp.get("satellites")) is not None:
             if not isinstance(sats, (list, tuple)) or not sats:
                 raise ValueError(f"{comp['label']} satellites must be a nonempty list")
@@ -98,8 +102,6 @@ def fit_lineshape(spectrum, config):
     """Fit first-order Voigt/Lorentzian components plus a local polynomial baseline."""
     validate_fit_config(config)
     fit_shape = config.get("shape", "voigt")
-    if fit_shape not in ("lorentzian", "voigt"):
-        raise ValueError("Supported fit shapes are lorentzian and voigt")
     baseline_degree = integer(config.get("baseline_degree", 1), "baseline_degree", 0)
     if baseline_degree > 2:
         raise ValueError("baseline_degree must be an integer in {0, 1, 2}")
@@ -153,8 +155,6 @@ def fit_lineshape(spectrum, config):
         seen.add(label)
         fixed = _flag(spec.get("fixed", False), f"{label}.fixed")
         shape = spec.get("shape", fit_shape)
-        if shape not in ("lorentzian", "voigt"):
-            raise ValueError("Supported fit shapes are lorentzian and voigt")
         multiplicity = spec.get("multiplicity", "s")
         if multiplicity not in FIT_MULTIPLICITIES:
             raise ValueError(f"Supported multiplicities: {', '.join(FIT_MULTIPLICITIES)}")
@@ -163,10 +163,8 @@ def fit_lineshape(spectrum, config):
         if len(js) != n_j or not np.isfinite(js).all() or np.any(js <= 0):
             raise ValueError(f"{label} needs {n_j} positive j_hz values")
         center = finite(spec["center_ppm"], f"{label}.center_ppm")
-        width = finite(spec.get("fwhm_hz", 1.0), f"{label}.fwhm_hz")
         if fixed:
-            if width <= 0:
-                raise ValueError(f"{label} fwhm_hz must be positive")
+            width = positive(spec.get("fwhm_hz", 1.0), f"{label}.fwhm_hz")
             if any(k in spec for k in ("center_bounds_ppm", "fwhm_bounds_hz", "j_bounds_hz")):
                 raise ValueError(f"{label} with fixed=True cannot specify parameter bounds")
             if "fixed_j" in spec and not _flag(spec["fixed_j"], f"{label}.fixed_j"):
@@ -199,6 +197,8 @@ def fit_lineshape(spectrum, config):
                 raise ValueError("Component center bounds must lie within the fit region")
             w_bounds = bounds_pair(spec.get("fwhm_bounds_hz", default_fwhm_bounds),
                                    f"{label}.fwhm_bounds_hz", positive_lower=True)
+            default_w = float(np.clip(1.0, w_bounds[0], w_bounds[1]))
+            width = finite(spec.get("fwhm_hz", default_w), f"{label}.fwhm_hz")
             fixed_j = _flag(spec.get("fixed_j", False), f"{label}.fixed_j")
             if "area" in spec and spec["area"] is not None:
                 area = finite(spec["area"], f"{label}.area")
@@ -208,23 +208,25 @@ def fit_lineshape(spectrum, config):
             area_slot = free_slot(f"{label}.area_scaled", area / scale, [0.0, np.inf])
             width_slot = free_slot(f"{label}.fwhm_hz", width, w_bounds)
 
+        if n_j == 0 and spec.get("j_bounds_hz") is not None:
+            raise ValueError(f"{label} singlet cannot specify j_bounds_hz")
         if fixed_j:
-            if not fixed and "j_bounds_hz" in spec and spec["j_bounds_hz"] is not None:
+            if not fixed and spec.get("j_bounds_hz") is not None:
                 raise ValueError(f"{label} with fixed_j=True cannot specify j_bounds_hz")
             j_slots = [fixed_slot(j) for j in js]
-        else:
+        elif n_j:
             jb = np.asarray(spec.get("j_bounds_hz", [0.1, 30.0]), dtype=float)
             if jb.shape == (2,):
                 jb = np.tile(jb, (n_j, 1))
-            if jb.shape != (n_j, 2) or not np.isfinite(jb).all() or np.any(jb <= 0):
+            if jb.shape != (n_j, 2) or not np.isfinite(jb).all() or np.any((jb[:, 0] <= 0) | (jb[:, 0] >= jb[:, 1])):
                 raise ValueError("j_bounds_hz needs a positive lower/upper pair or one pair per J")
             j_slots = [free_slot(f"{label}.J{i + 1}_hz", j, jb[i]) for i, j in enumerate(js)]
+        else:
+            j_slots = []
 
         raw_sats = spec.get("satellites")
         c_sats = []
         if raw_sats is not None:
-            if not isinstance(raw_sats, (list, tuple)) or not raw_sats:
-                raise ValueError(f"{label} satellites must be a nonempty list")
             for s_idx, sat in enumerate(raw_sats):
                 sat_j = positive(sat["j_hz"], f"{label}.sat{s_idx + 1}.j_hz")
                 frac = finite(sat["total_fraction"], f"{label}.sat{s_idx + 1}.total_fraction")

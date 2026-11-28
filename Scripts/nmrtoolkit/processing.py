@@ -92,6 +92,8 @@ def fit_complex_anchor(ppm, signal, obs_mhz, config, *, oversampling=1.0):
     lo_c, hi_c = config.get("center_bounds", [center - width * .65, center + width * .65])
     if not xx[0] <= lo_c < hi_c <= xx[-1]:
         raise ValueError("center_bounds must lie within the anchor window")
+    if njs == 0 and config.get("j_bounds_hz") is not None:
+        raise ValueError("Singlet anchor cannot specify j_bounds_hz")
     raw_jb = config.get("j_bounds_hz", [.1, 5.] if kind in ("d3", "q5") else [.1, 30.])
     jb = np.asarray(raw_jb, dtype=float)
     if jb.shape == (2,):
@@ -164,14 +166,19 @@ def fit_complex_anchor(ppm, signal, obs_mhz, config, *, oversampling=1.0):
                     "residual": (zz - calc(q)) * scale}
 
 
-def polynomial_baseline(ppm, real, config):
-    """Fit only declared quiet regions; return correction separately for plotting."""
+def _check_baseline_config(config):
     degree = integer(config.get("degree", 0), "baseline degree")
     if degree > 3:
         raise ValueError("Use baseline degree 0–3 and inspect the resulting correction")
     regions = config.get("regions", [])
     if not regions:
         raise ValueError("Baseline correction requires explicit quiet regions")
+    return degree, regions
+
+
+def polynomial_baseline(ppm, real, config):
+    """Fit only declared quiet regions; return correction separately for plotting."""
+    degree, regions = _check_baseline_config(config)
     x, y = np.asarray(ppm, dtype=float), np.asarray(real, dtype=float)
     mask = np.zeros(len(x), dtype=bool)
     for lo, hi in regions:
@@ -242,7 +249,10 @@ def locked_calibration(spectrum):
     nfft = integer(settings["nfft"], "nfft", 2)
     if nfft != len(spectrum.ppm):
         raise ValueError("locked_calibration requires settings.nfft to match len(spectrum.ppm)")
-    init_phase = diagnostics["initial_phase"]
+    init_phase = diagnostics.get("initial_phase") or {}
+    ref_diag = diagnostics.get("reference") or {}
+    if "p0_deg" not in init_phase or "p1_deg" not in init_phase or "shift_ppm" not in ref_diag:
+        raise ValueError("locked_calibration requires diagnostics.initial_phase and diagnostics.reference")
     anchors_diag = diagnostics.get("anchors")
     phase_line = ([float(v) for v in anchors_diag["phase_line_rad_per_ppm"]]
                   if anchors_diag and anchors_diag.get("phase_line_rad_per_ppm") is not None else None)
@@ -255,7 +265,7 @@ def locked_calibration(spectrum):
         "nfft": nfft,
         "p0_deg": init_phase["p0_deg"],
         "p1_deg": init_phase["p1_deg"],
-        "shift_ppm": diagnostics["reference"]["shift_ppm"],
+        "shift_ppm": ref_diag["shift_ppm"],
         "phase_line_rad_per_ppm": phase_line,
         "calibration_lb_hz": cal_lb,
         "source": f"locked from {filename} (lb_hz={cal_lb:g})",
@@ -289,17 +299,30 @@ def _validate_processing_settings(settings):
     limit = positive(settings.get("max_anchor_residual_deg", 10.), "max_anchor_residual_deg")
     sigma_sys_deg = nonnegative(settings.get("anchor_sigma_sys_deg", DEFAULT_ANCHOR_SIGMA_SYS_DEG),
                                 "anchor_sigma_sys_deg")
-    if reference := settings.get("reference"):
+    if (reference := settings.get("reference")) is not None:
         known_keys(reference, ANCHOR_KEYS | {"target_ppm", "source"}, "reference",
                    required={"center", "width", "target_ppm"})
+        finite(reference["target_ppm"], "reference.target_ppm")
         positive(reference.get("max_rms", .08), "max_rms")
-    for config in settings.get("anchors") or []:
-        known_keys(config, ANCHOR_KEYS, "anchor", required={"center", "width"})
-        positive(config.get("max_rms", .08), "max_rms")
-    if "phase" in settings:
-        known_keys(settings["phase"], {"method", "p0_deg", "p1_deg"}, "phase")
-    if settings.get("baseline"):
-        known_keys(settings["baseline"], {"degree", "regions"}, "baseline")
+    if (anchors := settings.get("anchors")) is not None:
+        if anchors and len(anchors) < 2:
+            raise ValueError("Linear phase refinement needs at least two separated anchors")
+        for config in anchors:
+            known_keys(config, ANCHOR_KEYS, "anchor", required={"center", "width"})
+            positive(config.get("max_rms", .08), "max_rms")
+    if (phase := settings.get("phase")) is not None:
+        known_keys(phase, {"method", "p0_deg", "p1_deg"}, "phase")
+        method = phase.get("method", "manual")
+        if method not in ("acme", "manual"):
+            raise ValueError("phase.method must be 'acme' or 'manual'")
+        if method == "acme" and ("p0_deg" in phase or "p1_deg" in phase):
+            raise ValueError("phase.method='acme' cannot be combined with manual p0_deg or p1_deg")
+        if method == "manual":
+            finite(phase.get("p0_deg", 0.), "phase.p0_deg")
+            finite(phase.get("p1_deg", 0.), "phase.p1_deg")
+    if (baseline := settings.get("baseline")) is not None:
+        known_keys(baseline, {"degree", "regions"}, "baseline")
+        _check_baseline_config(baseline)
     return {"use_dsp": use_dsp, "fixed_skip": fixed_skip, "lb_hz": lb_hz,
             "nfft": nfft, "limit": limit, "sigma_sys_deg": sigma_sys_deg, "cal": cal}
 
@@ -347,26 +370,24 @@ def _process_1d_loaded(data, settings, *, _checked=None):
             "calibration": deepcopy(cal),
         }
     else:
-        phase_config = settings.get("phase", {"method": "manual", "p0_deg": 0, "p1_deg": 0})
+        phase_config = settings.get("phase") or {"method": "manual", "p0_deg": 0, "p1_deg": 0}
         method = phase_config.get("method", "manual")
         if method == "acme":
             if np.max(abs(z)) == 0:
                 raise ValueError("Cannot autophase an all-zero spectrum")
             z, phases = ng.proc_autophase.autops(z, "acme", return_phases=True, disp=False)
             phase_record = dict(method="acme", p0_deg=float(phases[0]), p1_deg=float(phases[1]))
-        elif method == "manual":
+        else:
             p0, p1 = phase_config.get("p0_deg", 0.), phase_config.get("p1_deg", 0.)
             z = apply_phase(z, p0, p1)
             phase_record = dict(method="manual", p0_deg=float(p0), p1_deg=float(p1))
-        else:
-            raise ValueError("phase.method must be 'acme' or 'manual'")
         stages["initial_phased_complex"] = z.copy()
         diagnostics = {
             "oversampling_factor": oversampling,
             "digital_filter_phase": dsp_record,
             "initial_phase": phase_record,
         }
-        if reference := settings.get("reference"):
+        if (reference := settings.get("reference")) is not None:
             target = finite(reference["target_ppm"], "reference.target_ppm")
             record, arrays = fit_complex_anchor(x, z, obs, reference, oversampling=oversampling)
             shift = target - record["center"]
@@ -377,9 +398,7 @@ def _process_1d_loaded(data, settings, *, _checked=None):
         else:
             diagnostics["reference"] = {"shift_ppm": 0., "source": "uncorrected instrument axis"}
         stages["referenced_ppm"] = x.copy()
-        if anchors := settings.get("anchors", []):
-            if len(anchors) < 2:
-                raise ValueError("Linear phase refinement needs at least two separated anchors")
+        if anchors := settings.get("anchors"):
             fits = []
             for i, config in enumerate(anchors):
                 fit, arrays = fit_complex_anchor(x, z, obs, config, oversampling=oversampling)
@@ -392,19 +411,23 @@ def _process_1d_loaded(data, settings, *, _checked=None):
                 raise ValueError("Phase anchors must have distinct centers separated by >0.02 ppm")
             phases = np.unwrap([fits[i]["phase_rad"] for i in order])
             stds = [fits[i]["phase_std_rad"] for i in order]
-            if any(s is None or not np.isfinite(s) for s in stds):
+            if any(s is None or not np.isfinite(s) or s < 0 for s in stds):
                 raise ValueError("Anchor fits must be full-rank with finite phase_std_rad")
-            denom = np.asarray(stds, dtype=float) ** 2 + np.deg2rad(sigma_sys_deg) ** 2
-            if not np.all(np.isfinite(denom)) or np.any(denom <= 0):
+            sigma_total = np.hypot(np.asarray(stds, dtype=float), np.deg2rad(sigma_sys_deg))
+            if not np.all(np.isfinite(sigma_total)) or np.any(sigma_total <= 0):
                 raise ValueError("Anchor weighting requires positive total phase variance; set anchor_sigma_sys_deg > 0")
-            w_norm = (1.0 / denom) / np.sum(1.0 / denom)
+            rel_w = (np.min(sigma_total) / sigma_total) ** 2
+            w_norm = rel_w / np.sum(rel_w)
             x_bar = float(np.sum(w_norm * pos_sorted))
             p_bar = float(np.sum(w_norm * phases))
-            slope = float(np.sum(w_norm * (pos_sorted - x_bar) * (phases - p_bar))
-                          / np.sum(w_norm * (pos_sorted - x_bar) ** 2))
+            span = float(pos_sorted[-1] - pos_sorted[0])
+            x_var = float(np.sum(w_norm * (pos_sorted - x_bar) ** 2))
+            if not np.isfinite(x_var) or x_var <= np.finfo(float).eps * span * span:
+                raise ValueError("Anchor weights collapsed onto one position; set anchor_sigma_sys_deg > 0")
+            slope = float(np.sum(w_norm * (pos_sorted - x_bar) * (phases - p_bar)) / x_var)
             line = np.array([slope, p_bar - slope * x_bar])
             residual_deg = np.rad2deg(phases - np.polyval(line, pos_sorted))
-            if np.max(np.abs(residual_deg)) > limit:
+            if not np.all(np.isfinite(residual_deg)) or np.max(np.abs(residual_deg)) > limit:
                 raise ValueError("Phase anchors disagree with one linear correction; review their models")
             z = z * np.exp(-1j * np.polyval(line, x))
             sorted_anchors = [
@@ -429,7 +452,7 @@ def _process_1d_loaded(data, settings, *, _checked=None):
                 sorted_anchors=sorted_anchors,
             )
         stages["phase_refined_complex"] = z.copy()
-    if settings.get("baseline"):
+    if settings.get("baseline") is not None:
         baseline, record = polynomial_baseline(x, z.real, settings["baseline"])
         stages["baseline_real"] = baseline
         z = z - baseline
