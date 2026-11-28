@@ -13,7 +13,6 @@ import numpy as np
 from nmrglue.fileio import jeol
 from nmrglue.fileio.bruker import reorder_submatrix
 from .jeol_metadata import digital_filter_metadata
-from .storage import sha256
 
 
 @dataclass
@@ -90,7 +89,7 @@ def _mode(h, p):
     return "unsupported", "Acquisition encoding has not been validated; inspect metadata before processing"
 
 
-def _summary(path, dic, raw=None):
+def _summary(path, dic, raw):
     h, p = dic["header"], dic["parameters"]
     mode, reason = _mode(h, p)
     dims = int(h["data_dimension_number"])
@@ -102,16 +101,15 @@ def _summary(path, dic, raw=None):
             "pn_type", "multiplicity_edit", "multiplicity_edit_mode", "edit_multiplier",
             "j_constant", "irr_decoupling", "long_range_j", "low_pass_j_filter",
             "j_constant_min", "j_constant_max"]
-    digest = hashlib.sha256(raw).hexdigest() if raw is not None else sha256(path)
     summary = dict(source_path=str(Path(path).resolve()), source_filename=Path(path).name,
-                   source_sha256=digest, mode=mode, supported=reason is None,
+                   source_sha256=hashlib.sha256(raw).hexdigest(), mode=mode, supported=reason is None,
                    unsupported_reason=reason, title=h["title"], dimensions=dims,
                    stored_points=h["data_points"][:dims], axis_types=h["data_axis_type"][:dims],
                    axis_units=h["units"][:dims], data_format=h["data_format"],
                    axis_ranged=h.get("data_axis_ranged", [])[:dims], reversed=h.get("reversed", [])[:dims],
                    data_type=h.get("data_type"), endian=h.get("endian"), submatrix_edge=h.get("submatrix_edge"),
                    acquisition={k: p[k] for k in keys if k in p})
-    if raw is not None and (h.get("param_length") or 0) >= 16:
+    if (h.get("param_length") or 0) >= 16:
         try:
             summary["digital_filter"] = digital_filter_metadata(raw, h)
         except ValueError as exc:

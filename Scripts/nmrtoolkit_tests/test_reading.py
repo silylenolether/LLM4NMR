@@ -109,7 +109,6 @@ def heteronuclear_input(monkeypatch, kind="hsqc"):
         p.update(pn_type="y", multiplicity_edit="TRUE", multiplicity_edit_mode="up_down", edit_multiplier=2.)
     dic = {"header": h, "parameters": p}
     monkeypatch.setattr(reading, "parse_jdf", lambda path: (times.tobytes(), dic))
-    monkeypatch.setattr(reading, "sha256", lambda path: "synthetic")
     # Encode row-major tiles independently from the reader's untile operation.
     monkeypatch.setattr(jeol, "read_bin_data", lambda d, raw:
                         planes.reshape(count, ny//32, 32, nx//32, 32).transpose(0, 1, 3, 2, 4).reshape(-1))
@@ -314,7 +313,6 @@ def test_summary_attaches_digital_filter_across_1d_and_2d_modes(monkeypatch):
         "parameters": {"x_domain": "Proton"},
     }
     monkeypatch.setattr(reading, "parse_jdf", lambda _: (blob, dic_1d))
-    monkeypatch.setattr(reading, "sha256", lambda _: "synthetic_1d")
     monkeypatch.setattr(jeol, "read_bin_data", lambda d, r: raw_1d.reshape(-1))
     assert inspect_jdf("synthetic_1d.jdf")["digital_filter"]["delay_points"] == 19.6875
     assert read_jdf("synthetic_1d.jdf").summary["digital_filter"]["delay_points"] == 19.6875
@@ -369,12 +367,6 @@ def test_summary_hashes_in_memory_raw_bytes_without_rereading_disk(monkeypatch):
     }
     expected_digest = hashlib.sha256(blob).hexdigest()
     monkeypatch.setattr(reading, "parse_jdf", lambda _: (blob, dic_1d))
-    monkeypatch.setattr(reading, "sha256", lambda _: pytest.fail("sha256(path) must not be called when raw is provided"))
     monkeypatch.setattr(jeol, "read_bin_data", lambda d, r: raw_1d.reshape(-1))
     assert inspect_jdf("missing_on_disk.jdf")["source_sha256"] == expected_digest
     assert read_jdf("missing_on_disk.jdf").summary["source_sha256"] == expected_digest
-    assert reading._summary("missing_on_disk.jdf", dic_1d, raw=blob)["source_sha256"] == expected_digest
-
-    # Fallback to sha256(path) only when raw is omitted.
-    monkeypatch.setattr(reading, "sha256", lambda _: "disk_fallback_digest")
-    assert reading._summary("missing_on_disk.jdf", dic_1d)["source_sha256"] == "disk_fallback_digest"

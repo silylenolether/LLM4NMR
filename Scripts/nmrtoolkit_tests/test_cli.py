@@ -186,7 +186,7 @@ def test_apodize_cli_exports_bundle_and_refuses_existing_out(tmp_path, monkeypat
     }))
 
     out_dir = tmp_path / "apod_out"
-    args = ["apodize", "--recipe", str(recipe_path), "--rephase-check", "--out", str(out_dir)]
+    args = ["apodize", "--recipe", str(recipe_path), "--out", str(out_dir)]
     assert main(args) == 0
     assert (out_dir / "comparison.json").is_file()
     assert (out_dir / "comparison.csv").is_file()
@@ -195,7 +195,7 @@ def test_apodize_cli_exports_bundle_and_refuses_existing_out(tmp_path, monkeypat
     comp = json.loads((out_dir / "comparison.json").read_text(encoding="utf-8"))
     assert comp["lb_hz_values"] == [0.5, 0.0, 0.2]
     assert comp["reference_lb_hz"] == 0.2
-    assert comp["locked"] is True
+    assert comp["calibration"]["calibration_lb_hz"] == 0.2
     assert comp["scale"]["reference_lb_hz"] == 0.0
     assert len(comp["rows"]) == 3
 
@@ -225,7 +225,7 @@ def test_apodize_cli_exports_bundle_and_refuses_existing_out(tmp_path, monkeypat
     assert main(["apodize", "--recipe", str(excl), "--out", str(tmp_path / "excl_out")]) == 2
     assert not (tmp_path / "excl_out").exists()
 
-    # CLI flag overrides (--lb, --unlocked) on a plain 1D recipe without an apodization block.
+    # CLI flag override (--lb) on a plain 1D recipe without an apodization block.
     plain = tmp_path / "plain.json"
     plain.write_text(json.dumps({
         "source": "input.jdf", "mode": "1d",
@@ -233,7 +233,7 @@ def test_apodize_cli_exports_bundle_and_refuses_existing_out(tmp_path, monkeypat
     }))
     plain_out = tmp_path / "plain_out"
     assert main(["apodize", "--recipe", str(plain), "--lb", "0.0", "0.4",
-                 "--unlocked", "--out", str(plain_out)]) == 0
+                 "--out", str(plain_out)]) == 0
     plain_comp = json.loads((plain_out / "comparison.json").read_text(encoding="utf-8"))
-    assert plain_comp["locked"] is False and plain_comp["scale"] is None
+    assert plain_comp["calibration"]["calibration_lb_hz"] == 0.2 and plain_comp["scale"] is None
     assert not (plain_out / "comparison.png").exists()

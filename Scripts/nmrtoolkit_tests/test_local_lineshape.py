@@ -1,13 +1,14 @@
 """Local phase/shape checks against independently generated complex profiles."""
 from copy import deepcopy
+import json
 
 import numpy as np
 import pytest
 from scipy.special import wofz
 
-from nmrtoolkit import measurements
+from nmrtoolkit import lineshape, measurements
 from nmrtoolkit.models import Spectrum1D
-
+from nmrtoolkit.storage import json_default
 
 OBS = 500.0
 
@@ -17,13 +18,16 @@ def complex_lorentz(x, center=2.0, area=1.3, width_hz=1.2):
     return area / (np.pi * (gamma + 1j * (x - center)))
 
 
-def singlet_config(**component_changes):
+def singlet_config(*, fit_changes=None, **component_changes):
     component = dict(label="signal", center_ppm=2.001,
                      center_bounds_ppm=[1.995, 2.005], fwhm_hz=1.0,
-                     fwhm_bounds_hz=[.2, 5.0], gaussian_fwhm_hz=.8,
-                     gaussian_fwhm_bounds_hz=[.1, 4.0])
+                     fwhm_bounds_hz=[.2, 5.0])
     component.update(component_changes)
-    return dict(region=[1.95, 2.05], components=[component])
+    cfg = dict(region=[1.95, 2.05], gaussian_fwhm_hz=.8,
+               gaussian_fwhm_bounds_hz=[.1, 4.0], components=[component])
+    if fit_changes:
+        cfg.update(fit_changes)
+    return cfg
 
 
 def td_voigt(phase=.71):
@@ -40,12 +44,16 @@ def td_voigt(phase=.71):
         z += area * weight * np.conj(wofz(argument)) / (sigma * np.sqrt(2 * np.pi))
     spectrum = Spectrum1D(x, z * np.exp(1j * phase), OBS,
                           metadata={"source": "independent complex td"})
-    config = dict(region=[1.947, 2.053], components=[dict(
-        label="td", shape="voigt", multiplicity="td", center_ppm=2.001,
-        center_bounds_ppm=[1.995, 2.005], j_hz=[9.0, 3.0],
-        j_bounds_hz=[[7, 11], [1.5, 4]], fwhm_hz=.9,
-        fwhm_bounds_hz=[.2, 4], gaussian_fwhm_hz=1.2,
-        gaussian_fwhm_bounds_hz=[.1, 4])])
+    config = dict(
+        region=[1.947, 2.053],
+        gaussian_fwhm_hz=1.2,
+        gaussian_fwhm_bounds_hz=[.1, 4],
+        components=[dict(
+            label="td", multiplicity="td", center_ppm=2.001,
+            center_bounds_ppm=[1.995, 2.005], j_hz=[9.0, 3.0],
+            j_bounds_hz=[[7, 11], [1.5, 4]], fwhm_hz=.9, fwhm_bounds_hz=[.2, 4],
+        )],
+    )
     return spectrum, config
 
 
@@ -101,16 +109,16 @@ def test_anchor_phase_is_estimated_once_and_anchor_area_is_not_used(monkeypatch)
     anchor_config = dict(center=2., width=.04, center_bounds=[1.995, 2.005],
                          gamma_ppm=.0015, max_rms=.01)
     original_anchor = deepcopy(anchor_config)
-    actual_fit = measurements.fit_complex_anchor
+    actual_fit = lineshape.fit_complex_anchor
     calls = []
 
-    def checked_anchor(*args):
-        calls.append(args)
-        record, curves = actual_fit(*args)
-        record["area"] = 1e12  # The phase helper must not use this as a measured area.
+    def checked_anchor(*args, **kwargs):
+        calls.append((args, kwargs))
+        record, curves = actual_fit(*args, **kwargs)
+        record["area"] = 1e12
         return record, curves
 
-    monkeypatch.setattr(measurements, "fit_complex_anchor", checked_anchor)
+    monkeypatch.setattr(lineshape, "fit_complex_anchor", checked_anchor)
     comparison = measurements.compare_lineshapes(spectrum, singlet_config(), phase_anchor=anchor_config)
     assert len(calls) == 1
     assert comparison["local_phase"]["phase_rad"] == pytest.approx(phase, abs=1e-7)
@@ -125,10 +133,8 @@ def test_excluded_contaminant_is_visible_and_both_shapes_use_same_mask():
     x = np.linspace(1.94, 2.06, 2401)
     phase = -.55
     z = complex_lorentz(x) + .2
-    contamination = (x >= 2.025) & (x <= 2.029)
-    z[contamination] += 80
-    config = singlet_config()
-    config["exclude_regions"] = [[2.024, 2.030]]
+    z[(x >= 2.025) & (x <= 2.029)] += 80
+    config = singlet_config(fit_changes={"exclude_regions": [[2.024, 2.030]]})
     result = measurements.compare_lineshapes(Spectrum1D(x, z * np.exp(1j * phase), OBS),
                                              config, phase_rad=phase)
     left, right = (result["fits"][shape] for shape in ("lorentzian", "voigt"))
@@ -143,15 +149,15 @@ def test_excluded_contaminant_is_visible_and_both_shapes_use_same_mask():
     row = result["comparison"][0]
     for key in ("area", "included_area"):
         lvalue, rvalue = left["components"][0][key], right["components"][0][key]
-        assert row["lorentzian_" + key] == lvalue
-        assert row["voigt_" + key] == rvalue
+        assert row["lorentzian_" + key] == lvalue and row["voigt_" + key] == rvalue
         assert row[key + "_change_percent"] == pytest.approx(100 * (rvalue / lvalue - 1))
 
 
 def test_full_and_included_areas_match_analytic_lorentz_integral():
     x = np.linspace(1.98, 2.02, 4001)
-    config = singlet_config(center_ppm=2.)
-    config.update(region=[1.99, 2.01], exclude_regions=[[1.997, 2.003]])
+    config = {"shape": "lorentzian", "region": [1.99, 2.01], "exclude_regions": [[1.997, 2.003]],
+              "components": [{"label": "signal", "center_ppm": 2., "center_bounds_ppm": [1.995, 2.005],
+                              "fwhm_hz": 1.0, "fwhm_bounds_hz": [.2, 5.0]}]}
     result = measurements.fit_local_lineshape(Spectrum1D(x, complex_lorentz(x), OBS), config)
     component = result["components"][0]
     gamma = 1.2 / (2 * OBS)
@@ -164,56 +170,44 @@ def test_full_and_included_areas_match_analytic_lorentz_integral():
     assert result["local_phase"]["phase_rad"] == 0
 
 
-def test_comparison_retains_gaussian_bound_warning():
+def test_comparison_retains_gaussian_bound_warning_and_rejects_bad_inputs():
     x = np.linspace(1.94, 2.06, 1801)
-    config = singlet_config(gaussian_fwhm_bounds_hz=[.3, 4.])
+    config = singlet_config(fit_changes={"gaussian_fwhm_bounds_hz": [.3, 4.]})
     result = measurements.compare_lineshapes(Spectrum1D(x, complex_lorentz(x), OBS), config)
     fit = result["fits"]["voigt"]
     assert fit["converged"]
     assert fit["components"][0]["gaussian_fwhm_hz"] == pytest.approx(.3, abs=1e-5)
-    assert any("gaussian_fwhm_hz" in warning and "bound" in warning for warning in fit["warnings"])
+    assert any("gaussian_fwhm_hz" in w and "bound" in w for w in fit["warnings"])
+
+    for phase in (np.nan, np.inf, True, "not radians"):
+        with pytest.raises(ValueError, match="phase_rad"):
+            measurements.fit_local_lineshape(Spectrum1D(x, complex_lorentz(x), OBS),
+                                             singlet_config(), phase_rad=phase)
+    for bounds in ([1., 1.], [2., 1.]):
+        bad_cfg = singlet_config(fit_changes={"gaussian_fwhm_hz": 1., "gaussian_fwhm_bounds_hz": bounds})
+        with pytest.raises(ValueError, match="gaussian_fwhm_bounds_hz"):
+            measurements.compare_lineshapes(Spectrum1D(x, complex_lorentz(x), OBS), bad_cfg)
 
 
-@pytest.mark.parametrize("phase", [np.nan, np.inf, -np.inf, True, "not radians"])
-def test_invalid_supplied_phase_fails_clearly(phase):
-    x = np.linspace(1.94, 2.06, 101)
-    with pytest.raises(ValueError, match="finite radians"):
-        measurements.fit_local_lineshape(Spectrum1D(x, complex_lorentz(x), OBS),
-                                          singlet_config(), phase_rad=phase)
-
-
-def test_phase_choices_are_mutually_exclusive_and_distant_anchor_rejected():
+def test_phase_choices_are_mutually_exclusive_and_poor_anchor_propagates():
     x = np.linspace(1.8, 2.2, 2001)
     spectrum = Spectrum1D(x, complex_lorentz(x), OBS)
     with pytest.raises(ValueError, match="not both"):
         measurements.compare_lineshapes(spectrum, singlet_config(), phase_rad=0,
-                                         phase_anchor=dict(center=2, width=.04))
+                                        phase_anchor=dict(center=2, width=.04))
     with pytest.raises(ValueError, match="within the fit region"):
         measurements.fit_local_lineshape(spectrum, singlet_config(),
-                                          phase_anchor=dict(center=2.1, width=.04))
+                                         phase_anchor=dict(center=2.1, width=.04))
 
-
-def test_poor_anchor_fit_propagates_without_fallback():
-    x = np.linspace(1.94, 2.06, 1801)
-    z = complex_lorentz(x) + complex_lorentz(x, center=2.013, area=.8, width_hz=2.)
-    spectrum = Spectrum1D(x, z * np.exp(.6j), OBS)
+    x_ov = np.linspace(1.94, 2.06, 1801)
+    z_ov = (complex_lorentz(x_ov) + complex_lorentz(x_ov, center=2.013, area=.8, width_hz=2.)) * np.exp(.6j)
     with pytest.raises(ValueError, match="fit failed quality check"):
-        measurements.compare_lineshapes(spectrum, singlet_config(), phase_anchor=dict(
-            center=2, width=.04, center_bounds=[1.995, 2.005], max_rms=1e-5))
+        measurements.compare_lineshapes(Spectrum1D(x_ov, z_ov, OBS), singlet_config(),
+                                        phase_anchor=dict(center=2, width=.04,
+                                                          center_bounds=[1.995, 2.005], max_rms=1e-5))
 
 
-@pytest.mark.parametrize("bounds", [[1., 1.], [2., 1.]])
-def test_degenerate_gaussian_bounds_fail_instead_of_producing_comparison(bounds):
-    x = np.linspace(1.94, 2.06, 101)
-    config = singlet_config(gaussian_fwhm_hz=1., gaussian_fwhm_bounds_hz=bounds)
-    with pytest.raises(ValueError, match="gaussian_fwhm_hz"):
-        measurements.compare_lineshapes(Spectrum1D(x, complex_lorentz(x), OBS), config)
-
-
-def test_compare_lineshapes_supports_shared_gaussian_without_mutating_config():
-    import json
-    from nmrtoolkit.storage import json_default
-
+def test_compare_lineshapes_pools_voigt_shim_width_and_keeps_fixed_templates_invariant():
     x = np.linspace(1.94, 2.08, 2801)
     phase = 0.42
     sigma = 1.4 / (2 * np.sqrt(2 * np.log(2)) * OBS)
@@ -225,64 +219,54 @@ def test_compare_lineshapes_supports_shared_gaussian_without_mutating_config():
     spectrum = Spectrum1D(x, z * np.exp(1j * phase), OBS)
     config = {
         "region": [1.95, 2.07],
-        "shared_gaussian": {"fwhm_hz": 1.0, "bounds_hz": [0.05, 4.0]},
         "components": [
             {"label": "first", "center_ppm": 1.9905, "center_bounds_ppm": [1.985, 1.995], "fwhm_hz": 1.0},
-            {"label": "second", "center_ppm": 2.0255, "center_bounds_ppm": [2.020, 2.030],
-             "fwhm_hz": 1.2, "share_gaussian": True},
+            {"label": "second", "center_ppm": 2.0255, "center_bounds_ppm": [2.020, 2.030], "fwhm_hz": 1.2},
         ],
     }
     saved = deepcopy(config)
     comparison = measurements.compare_lineshapes(spectrum, config, phase_rad=phase)
     assert config == saved
-    l_fit = comparison["fits"]["lorentzian"]
-    v_fit = comparison["fits"]["voigt"]
+    l_fit, v_fit = comparison["fits"]["lorentzian"], comparison["fits"]["voigt"]
     assert l_fit["converged"] and v_fit["converged"]
     assert l_fit["shared_gaussian"] is None
-    assert all(c["shape"] == "lorentzian" and c["gaussian_source"] is None for c in l_fit["components"])
+    assert all(c["shape"] == "lorentzian" and c["gaussian_fwhm_hz"] is None for c in l_fit["components"])
     assert v_fit["shared_gaussian"]["fwhm_hz"] == pytest.approx(1.4, rel=1e-4)
     assert v_fit["components"][0]["area"] == pytest.approx(2.2, rel=1e-4)
     assert v_fit["components"][1]["area"] == pytest.approx(0.8, rel=1e-4)
     assert v_fit["rms"] < l_fit["rms"] * 0.01
     json.dumps(comparison, default=json_default, allow_nan=False)
 
-
-def test_compare_lineshapes_keeps_fixed_voigt_and_lorentzian_templates_invariant():
-    x = np.linspace(1.94, 2.08, 2801)
-    sigma = 1.1 / (2 * np.sqrt(2 * np.log(2)) * OBS)
-    gamma_v = 0.8 / (2 * OBS)
-    arg = (x - 1.985 + 1j * gamma_v) / (sigma * np.sqrt(2))
-    z = (
-        0.1
-        + complex_lorentz(x, center=2.010, area=1.5, width_hz=1.2)
-        + 0.6 * np.conj(wofz(arg)) / (sigma * np.sqrt(2 * np.pi))
-        + complex_lorentz(x, center=2.045, area=0.4, width_hz=1.8)
-    )
-    spectrum = Spectrum1D(x, z, OBS)
-    config = {
+    # Frozen Voigt and Lorentzian templates stay strictly unchanged across both trials.
+    sigma_t = 1.1 / (2 * np.sqrt(2 * np.log(2)) * OBS)
+    gamma_t = 0.8 / (2 * OBS)
+    arg_t = (x - 1.985 + 1j * gamma_t) / (sigma_t * np.sqrt(2))
+    z_t = (0.1 + complex_lorentz(x, center=2.010, area=1.5, width_hz=1.2)
+           + 0.6 * np.conj(wofz(arg_t)) / (sigma_t * np.sqrt(2 * np.pi))
+           + complex_lorentz(x, center=2.045, area=0.4, width_hz=1.8))
+    tmpl_cfg = {
         "region": [1.95, 2.07],
-        "shared_gaussian": {"fwhm_hz": 0.4, "bounds_hz": [0.01, 3.0]},
         "components": [
             {"label": "analyte", "center_ppm": 2.010, "center_bounds_ppm": [2.005, 2.015], "fwhm_hz": 1.1},
-            {"label": "fixed_voigt", "fixed": np.bool_(True), "shape": "voigt", "center_ppm": 1.985,
+            {"label": "fixed_voigt", "fixed": np.bool_(True), "center_ppm": 1.985,
              "area": 0.6, "fwhm_hz": 0.8, "gaussian_fwhm_hz": 1.1},
             {"label": "fixed_lorentz", "fixed": True, "shape": "lorentzian", "center_ppm": 2.045,
              "area": 0.4, "fwhm_hz": 1.8},
         ],
     }
-    saved = deepcopy(config)
-    comp = measurements.compare_lineshapes(spectrum, config)
-    assert config == saved
-    l_fit, v_fit = comp["fits"]["lorentzian"], comp["fits"]["voigt"]
+    saved_tmpl = deepcopy(tmpl_cfg)
+    comp_t = measurements.compare_lineshapes(Spectrum1D(x, z_t, OBS), tmpl_cfg)
+    assert tmpl_cfg == saved_tmpl
+    lt, vt = comp_t["fits"]["lorentzian"], comp_t["fits"]["voigt"]
     for name, expected_shape in [("fixed_voigt", "voigt"), ("fixed_lorentz", "lorentzian")]:
-        lc = next(c for c in l_fit["components"] if c["label"] == name)
-        vc = next(c for c in v_fit["components"] if c["label"] == name)
+        lc = next(c for c in lt["components"] if c["label"] == name)
+        vc = next(c for c in vt["components"] if c["label"] == name)
         assert lc["shape"] == expected_shape and vc["shape"] == expected_shape
         assert lc["included_area"] == pytest.approx(vc["included_area"], rel=1e-15)
-        np.testing.assert_array_equal(l_fit["curves"]["components"][name], v_fit["curves"]["components"][name])
+        np.testing.assert_array_equal(lt["curves"]["components"][name], vt["curves"]["components"][name])
 
 
-def test_local_phase_propagates_diagnostics_oversampling_factor_to_anchor_uncertainty():
+def test_local_phase_propagates_oversampling_factor_to_anchor_uncertainty():
     rng = np.random.default_rng(2026)
     x = np.linspace(1.94, 2.06, 2401)
     noise = rng.normal(0.0, 0.02, len(x)) + 1j * rng.normal(0.0, 0.02, len(x))
@@ -301,11 +285,8 @@ def test_local_phase_propagates_diagnostics_oversampling_factor_to_anchor_uncert
     res_legacy = measurements.fit_local_lineshape(spec_legacy, singlet_config(), phase_anchor=anchor_cfg)
 
     assert res_unit["local_phase"]["oversampling_factor"] == 1.0
-    assert res_unit["local_phase"]["oversampling_source"] == "default_unit"
     assert res_os4["local_phase"]["oversampling_factor"] == 4.0
-    assert res_os4["local_phase"]["oversampling_source"] == "diagnostics"
     assert res_legacy["local_phase"]["oversampling_factor"] == pytest.approx(4.0, rel=1e-12)
-    assert res_legacy["local_phase"]["oversampling_source"] == "metadata"
     assert res_os4["local_phase"]["phase_rad"] == pytest.approx(res_unit["local_phase"]["phase_rad"], abs=1e-14)
     assert res_os4["local_phase"]["anchor"]["phase_std_deg"] == pytest.approx(
         2.0 * res_unit["local_phase"]["anchor"]["phase_std_deg"], rel=1e-12

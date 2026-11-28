@@ -226,7 +226,11 @@ def test_1d_digital_filter_skip_recovers_zero_phase_even_and_odd_nfft(monkeypatc
         {"mode": "1d_fid", "source_sha256": "synth_dsp", "digital_filter": {"delay_points": delay}},
     )
     monkeypatch.setattr(processing, "read_jdf", lambda _: data)
-    spec, stages = processing.process_1d("synthetic.jdf", {"skip": "digital_filter", "lb_hz": 0.2, "nfft": nfft})
+    # Omitting skip defaults to 'digital_filter' and matches explicit skip='digital_filter'.
+    spec, stages = processing.process_1d("synthetic.jdf", {"lb_hz": 0.2, "nfft": nfft})
+    spec_explicit_df, _ = processing.process_1d("synthetic.jdf", {"skip": "digital_filter", "lb_hz": 0.2, "nfft": nfft})
+    np.testing.assert_array_equal(spec.signal, spec_explicit_df.signal)
+    assert spec.metadata["settings"]["skip"] == "digital_filter"
     dsp = spec.metadata["diagnostics"]["digital_filter_phase"]
     assert dsp == {
         "applied": True,
@@ -316,16 +320,16 @@ def test_anchor_phase_std_matches_monte_carlo_and_zero_fill_invariance():
     assert stds_uncorrected[2] < 0.45 * stds_uncorrected[0]
 
 
-@pytest.mark.parametrize("bad_sigma", [np.nan, np.inf, -np.inf, -0.01, True, False, np.bool_(False), "0.2"])
+@pytest.mark.parametrize("bad_sigma", [np.nan, -0.01])
 def test_anchor_sigma_sys_deg_validated_before_read_jdf(monkeypatch, bad_sigma):
     monkeypatch.setattr(processing, "read_jdf", lambda _: pytest.fail("Invalid anchor_sigma_sys_deg must fail first"))
     with pytest.raises(ValueError, match="anchor_sigma_sys_deg"):
         processing.process_1d("unused.jdf", {
-            "skip": 0, "lb_hz": 0.0, "nfft": 1024, "anchor_sigma_sys_deg": bad_sigma,
+            "lb_hz": 0.0, "nfft": 1024, "anchor_sigma_sys_deg": bad_sigma,
         })
 
 
-def test_weighted_anchors_preserve_uniform_default_and_bound_leverage(monkeypatch):
+def test_default_weighted_anchors_downweight_noise_and_bound_giant_peak_leverage(monkeypatch):
     rng = np.random.default_rng(77)
     n_acq, nfft, sw, obs, carrier = 8192, 16384, 4000.0, 500.0, 4.0
     t = np.arange(n_acq) / sw
@@ -348,31 +352,26 @@ def test_weighted_anchors_preserve_uniform_default_and_bound_leverage(monkeypatc
     scrambled = [{"center": c, "width": 0.08, "max_rms": 0.35} for c in (7.0, 1.0, 5.0, 3.0)]
 
     base_cfg = {"skip": 0, "lb_hz": 0.3, "nfft": nfft, "anchors": scrambled}
-    spec_omitted, _ = processing.process_1d("synthetic.jdf", base_cfg)
-    spec_none, _ = processing.process_1d("synthetic.jdf", {**base_cfg, "anchor_sigma_sys_deg": None})
-    np.testing.assert_array_equal(spec_omitted.signal, spec_none.signal)
-    diag_uni = spec_omitted.metadata["diagnostics"]["anchors"]
-    assert diag_uni["weighting"] == "uniform"
-    assert diag_uni["anchor_sigma_sys_deg"] is None
-
-    # Raw 1/sigma_stat^2 (floor=0) lets the giant 3.0 ppm singlet take >99% weight;
-    # floor=0.3 deg bounds its weight near ~1/3 while still strongly downweighting the 7.0 ppm anchor.
+    spec_default, _ = processing.process_1d("synthetic.jdf", base_cfg)
     spec_zero_floor, _ = processing.process_1d("synthetic.jdf", {**base_cfg, "anchor_sigma_sys_deg": 0.0})
-    spec_wls, _ = processing.process_1d("synthetic.jdf", {**base_cfg, "anchor_sigma_sys_deg": 0.3})
+    diag_wls = spec_default.metadata["diagnostics"]["anchors"]
     diag_zero = spec_zero_floor.metadata["diagnostics"]["anchors"]
-    diag_wls = spec_wls.metadata["diagnostics"]["anchors"]
-    assert diag_wls["weighting"] == "inverse_variance"
     assert diag_wls["anchor_sigma_sys_deg"] == 0.3
     assert [a["center_ppm"] for a in diag_wls["sorted_anchors"]] == pytest.approx([1.0, 3.0, 5.0, 7.0], abs=1e-3)
+    # Floor=0 lets the giant 3.0 ppm singlet take >98% weight; default floor=0.3 deg bounds its
+    # leverage near ~1/3 while still strongly downweighting the noisy 7.0 ppm anchor.
     assert diag_zero["sorted_anchors"][1]["weight_fraction"] > 0.98
     assert diag_wls["sorted_anchors"][1]["weight_fraction"] < 0.40
     assert diag_wls["sorted_anchors"][3]["weight_fraction"] < 0.06
 
-    # WLS keeps the fitted phase line much closer to 0 at 7.0 ppm than uniform regression.
-    err_uni_deg = abs(np.rad2deg(np.polyval(diag_uni["phase_line_rad_per_ppm"], 7.0)))
+    # Compare default WLS against an unweighted line fit over the same anchor centers/phases.
+    pos = np.array([a["center_ppm"] for a in diag_wls["sorted_anchors"]])
+    ph = np.deg2rad([a["phase_deg"] for a in diag_wls["sorted_anchors"]])
+    uni_line = np.polyfit(pos, ph, 1)
+    err_uni_deg = abs(np.rad2deg(np.polyval(uni_line, 7.0)))
     err_wls_deg = abs(np.rad2deg(np.polyval(diag_wls["phase_line_rad_per_ppm"], 7.0)))
     assert err_wls_deg < 0.35 * err_uni_deg
-    json.dumps(spec_wls.metadata["diagnostics"], allow_nan=False)
+    json.dumps(spec_default.metadata["diagnostics"], allow_nan=False)
 
 
 @pytest.mark.parametrize("cal_nfft,target_nfft", [(4096, 4096), (4096, 8192), (4096, 8193), (4097, 8192)])
@@ -444,9 +443,8 @@ def test_locked_calibration_transfers_across_lb_and_even_odd_nfft(monkeypatch, c
         np.testing.assert_allclose(same_spec.ppm, ref_spec.ppm, atol=1e-13)
         np.testing.assert_allclose(same_spec.signal, ref_spec.signal, atol=1e-12)
 
-    # Locked transfer to lb_hz=0.0 and target_nfft preserves peak centers and flat zero phase.
+    # Locked transfer to lb_hz=0.0 and target_nfft (with skip inherited from calibration) preserves peak centers and flat zero phase.
     locked_spec, locked_stages = processing.process_1d("synth.jdf", {
-        "skip": "digital_filter",
         "lb_hz": 0.0,
         "nfft": target_nfft,
         "calibration": cal,

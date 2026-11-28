@@ -6,8 +6,7 @@ backend, so the same functions work in scripts, tests, and the interactive viewe
 """
 import numpy as np
 
-from ._common import ppm_range
-from .measurements import included_segments
+from ._common import included_segments, nonnegative, positive, ppm_range
 from .models import Spectrum1D, Spectrum2D
 
 
@@ -248,21 +247,7 @@ def plot_spectrum(spectrum, *, region=None, labels=None, title=None, map_name=No
     return fig
 
 
-def report_spectrum(spectrum, reference, reference_name, *, region=None, ymax=None,
-                    labels=None, title=None, ax=None):
-    """Plot a 1D spectrum for reports with a named reference peak height set to 100.
-
-    ``reference`` is a [low, high] ppm window; its largest real intensity defines
-    100, whether or not that window is displayed, so detail panels drawn with the
-    same reference share one scale. ``region`` crops the continuous ppm axis
-    (default: whole spectrum). ``ymax`` fixes the axis top; traces above it are
-    reported as vertically clipped on the plot. Pass ``ax`` to draw one panel of
-    a larger figure. Returns ``(figure, record)``, where ``record`` describes the
-    scale and clipping for a JSON sidecar.
-    """
-    import matplotlib.pyplot as plt
-    if not isinstance(spectrum, Spectrum1D):
-        raise TypeError("report_spectrum requires a Spectrum1D")
+def _reference_scale(spectrum, reference):
     x, y = spectrum.ppm, spectrum.real
     rlo, rhi = ppm_range(reference, x, "reference")
     window = np.flatnonzero((x >= rlo) & (x <= rhi))
@@ -272,10 +257,20 @@ def report_spectrum(spectrum, reference, reference_name, *, region=None, ymax=No
     height = float(y[peak])
     if height <= 0:
         raise ValueError("Reference peak height must be positive")
-    if ymax is not None and (not np.isfinite(ymax) or ymax <= 0):
-        raise ValueError("ymax must be finite and positive")
+    return rlo, rhi, float(x[peak]), height, height / 100.0
+
+
+def report_spectrum(spectrum, reference, reference_name, *, region=None, ymax=None,
+                    labels=None, title=None, ax=None):
+    """Plot a 1D spectrum for reports with a named reference peak height set to 100."""
+    import matplotlib.pyplot as plt
+    if not isinstance(spectrum, Spectrum1D):
+        raise TypeError("report_spectrum requires a Spectrum1D")
+    rlo, rhi, ref_ppm, height, factor = _reference_scale(spectrum, reference)
+    if ymax is not None:
+        ymax = positive(ymax, "ymax")
+    x, y = spectrum.ppm, spectrum.real
     lo, hi = bounds(x, region)
-    factor = height / 100
     if ax is None:
         fig, ax = plt.subplots(figsize=(11, 4.5), layout="constrained")
     else:
@@ -293,13 +288,13 @@ def report_spectrum(spectrum, reference, reference_name, *, region=None, ymax=No
     ax.set(xlim=(hi, lo), ylim=(bottom, top),
            xlabel=f"{spectrum.nucleus} chemical shift / ppm", ylabel="Relative peak height",
            title=title or spectrum_name(spectrum))
-    note = f"Height reference: {reference_name} at {x[peak]:.4f} ppm = 100; "
+    note = f"Height reference: {reference_name} at {ref_ppm:.4f} ppm = 100; "
     note += f"vertically clipped above {ymax:g}" if clipped else "no vertical clipping"
     ax.text(.01, .97, note, transform=ax.transAxes, va="top", fontsize=8,
             color="#a02727" if clipped else "#35424a")
     draw_labels(ax, spectrum, labels, [factor])
     record = dict(spectrum=spectrum_name(spectrum), reference_name=reference_name,
-                  reference_window_ppm=[rlo, rhi], reference_ppm=float(x[peak]),
+                  reference_window_ppm=[rlo, rhi], reference_ppm=ref_ppm,
                   reference_intensity_au=height, reference_value=100, region_ppm=[lo, hi],
                   ymax=ymax, clipped=clipped, displayed_maximum=shown_max)
     return fig, record
@@ -312,33 +307,17 @@ def plot_apodization(spectra, lb_hz_values, reference, reference_name, *,
     if isinstance(lb_hz_values, (str, bytes)):
         raise ValueError("lb_hz_values must be a sequence of nonnegative numbers")
     spectra = list(spectra)
-    lbs = []
-    for v in lb_hz_values:
-        if isinstance(v, (bool, np.bool_, str)):
-            raise ValueError("lb_hz_values must be finite and nonnegative")
-        fv = float(v)
-        if not np.isfinite(fv) or fv < 0:
-            raise ValueError("lb_hz_values must be finite and nonnegative")
-        lbs.append(fv)
+    lbs = [nonnegative(v, "lb_hz_values") for v in lb_hz_values]
     if not spectra or len(spectra) != len(lbs) or not all(isinstance(s, Spectrum1D) for s in spectra):
         raise ValueError("plot_apodization requires matching nonempty Spectrum1D and lb_hz_values")
     if len({s.nucleus for s in spectra}) != 1:
         raise ValueError("Apodization spectra must have the same nucleus")
-    if ymax is not None and (isinstance(ymax, (bool, np.bool_)) or not np.isfinite(ymax) or ymax <= 0):
-        raise ValueError("ymax must be finite and positive")
+    if ymax is not None:
+        ymax = positive(ymax, "ymax")
     ref_idx = int(np.argmin(lbs))
     ref_lb = lbs[ref_idx]
     ref_spec = spectra[ref_idx]
-    rx, ry = ref_spec.ppm, ref_spec.real
-    rlo, rhi = ppm_range(reference, rx, "reference")
-    window = np.flatnonzero((rx >= rlo) & (rx <= rhi))
-    if not len(window):
-        raise ValueError("Reference window contains no data points")
-    peak = int(window[np.argmax(ry[window])])
-    height = float(ry[peak])
-    if height <= 0:
-        raise ValueError("Reference peak height must be positive")
-    factor = height / 100.0
+    rlo, rhi, ref_ppm, height, factor = _reference_scale(ref_spec, reference)
     factors = [factor] * len(spectra)
     panel_regions = [None, *list(regions or [])]
     fig, axes = plt.subplots(len(panel_regions), 1, figsize=(11, 4.2 * len(panel_regions)),
@@ -361,33 +340,32 @@ def plot_apodization(spectra, lb_hz_values, reference, reference_name, *,
         clipped = bool(ymax is not None and shown_max > ymax)
         if ymax is not None:
             low = min(0., float(np.min(shown, initial=0.)))
-            bottom, top = low - .04 * (ymax - low), float(ymax)
+            bottom, top = low - .04 * (ymax - low), ymax
         else:
             bottom, top = visible_ylim(spectra, lo, hi, factors)
         panel_title = (title or f"{spectrum_name(ref_spec)} | apodization comparison") if idx == 0 else f"Detail | {lo:g}–{hi:g} ppm"
         ax.set(xlim=(hi, lo), ylim=(bottom, top),
                xlabel=f"{ref_spec.nucleus} chemical shift / ppm",
                ylabel="Relative peak height", title=panel_title)
-        note = f"Common scale: {reference_name} ({ref_lb:g} Hz) at {rx[peak]:.4f} ppm = 100; "
+        note = f"Common scale: {reference_name} ({ref_lb:g} Hz) at {ref_ppm:.4f} ppm = 100; "
         note += f"vertically clipped above {ymax:g}" if clipped else "no vertical clipping"
         ax.text(.01, .97, note, transform=ax.transAxes, va="top", fontsize=8,
                 color="#a02727" if clipped else "#35424a")
         draw_labels(ax, spectra, labels, factors)
         ax.legend(frameon=False, fontsize=8, loc="upper right")
-        panel_records.append(dict(region_ppm=[lo, hi], ymax=float(ymax) if ymax is not None else None,
-                                  clipped=clipped, displayed_maximum=shown_max))
+        panel_records.append(dict(region_ppm=[lo, hi], ymax=ymax, clipped=clipped, displayed_maximum=shown_max))
     scale_record = dict(
         spectrum=spectrum_name(ref_spec),
         reference_name=reference_name,
         reference_lb_hz=ref_lb,
         reference_index=ref_idx,
         reference_window_ppm=[rlo, rhi],
-        reference_ppm=float(rx[peak]),
+        reference_ppm=ref_ppm,
         reference_intensity_au=height,
         reference_value=100,
         scale_factor_au_per_unit=factor,
         lb_hz_values=lbs,
-        ymax=float(ymax) if ymax is not None else None,
+        ymax=ymax,
         clipped=any(p["clipped"] for p in panel_records),
         displayed_maximum=max(p["displayed_maximum"] for p in panel_records),
         panels=panel_records,

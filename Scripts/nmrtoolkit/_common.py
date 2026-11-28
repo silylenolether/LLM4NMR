@@ -14,23 +14,81 @@ def known_keys(mapping, allowed, name, required=()):
 
 
 def integer(value, name, minimum=0):
-    if isinstance(value, bool) or not np.isfinite(value) or int(value) != value or value < minimum:
+    if isinstance(value, (bool, np.bool_)) or not np.isfinite(value) or int(value) != value or value < minimum:
         raise ValueError(f"{name} must be an integer >= {minimum}")
     return int(value)
+
+
+def finite(value, name):
+    """Return a finite float; booleans and strings are rejected."""
+    message = f"{name} must be a finite number"
+    if isinstance(value, (bool, np.bool_, str, bytes)):
+        raise ValueError(message)
+    try:
+        out = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+    if not np.isfinite(out):
+        raise ValueError(message)
+    return out
+
+
+def nonnegative(value, name):
+    """Return a finite nonnegative float."""
+    out = finite(value, name)
+    if out < 0:
+        raise ValueError(f"{name} must be finite and nonnegative")
+    return out
 
 
 def positive(value, name):
     """Return a finite positive float; booleans are rejected."""
     message = f"{name} must be finite and positive"
-    if isinstance(value, (bool, np.bool_)):
-        raise ValueError(message)
     try:
-        value = float(value)
-    except (TypeError, ValueError, OverflowError) as exc:
+        out = finite(value, name)
+    except ValueError as exc:
         raise ValueError(message) from exc
-    if not np.isfinite(value) or value <= 0:
+    if out <= 0:
         raise ValueError(message)
-    return value
+    return out
+
+
+def bounds_pair(bounds, name, *, positive_lower=False):
+    """Return [low, high] finite float bounds with low < high."""
+    try:
+        lo_raw, hi_raw = bounds
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a [low, high] pair") from exc
+    lo, hi = finite(lo_raw, name), finite(hi_raw, name)
+    if (positive_lower and lo <= 0) or lo >= hi:
+        qualifier = "positive " if positive_lower else ""
+        raise ValueError(f"{name} must be an increasing {qualifier}[low, high] pair")
+    return [lo, hi]
+
+
+def region_mask(x, region, exclusions=()):
+    """Boolean mask of samples inside ``region`` and outside ``exclusions``."""
+    result = (x >= region[0]) & (x <= region[1])
+    for lo, hi in exclusions:
+        result &= ~((x >= lo) & (x <= hi))
+    return result
+
+
+def included_segments(region, exclusions=()):
+    """Split a (low, high) window into the intervals left after removing exclusions."""
+    segments = [tuple(region)]
+    for elo, ehi in sorted(exclusions):
+        next_segments = []
+        for lo, hi in segments:
+            if ehi <= lo or elo >= hi:
+                next_segments.append((lo, hi))
+            else:
+                if elo > lo:
+                    next_segments.append((lo, elo))
+                if ehi < hi:
+                    next_segments.append((ehi, hi))
+        segments = next_segments
+    return segments
 
 
 def ppm_range(pair, axis, name="region"):
