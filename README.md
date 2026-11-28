@@ -52,6 +52,16 @@ Every experiment concludes in one structured report ([Analysis/report_template.m
 | **Cyclic ketal dimer K** (MW 186.25) | **0.001 mg (0.01 µmol)**, 0.01 wt% | **0.001 g (0.01 mmol)** | Dropped >250× vs feedstock; partitioned into aqueous DMF washes | **Tentative trace** |
 | **Aromatic/alkene trace** (7.63–7.66 / 6.98–7.05) | 0.55 / 1.15 µmol H-eq | ~0.04 mmol H-eq | 15.4 Hz splitting; CHCl₃ ¹³C satellite subtracted; TBS-imidazole ruled out by CSP5 (no 0.46 ppm SiMe₂) | **Unidentified** |
 
+### 5. Specialized Acquisitions: T₁ Relaxation & DOSY Diffusion Sizing
+
+Beyond routine 1D/2D recipes, an agent can compose custom quantitative physics analyses directly on raw JEOL arrays (`nmrtoolkit.reading`, `nmrtoolkit.relaxation`).
+
+<img src="Docs/assets/cap5_t1_and_dosy.png" alt="Same-tube T1 saturation recovery with 45-degree qNMR delay audit and BPP-DSTE DOSY molecular-weight sizing" width="860">
+
+*Top — Same-tube T₁ saturation recovery & qNMR delay audit (commercial TMB + CH₂Br₂ in CDCl₃, 500 MHz):* Decoding the raw `sat_recovery.jxp` array (τ = 0.1–50 s) on a preserved intensity scale yields site-specific T₁ values (`1.98 s` TMB OMe, `4.21 s` TMB ArH, `6.30 s` CH₂Br₂; residuals <0.8%) and propagates finite-scan 45°-pulse magnetization to quantify short-delay ratio bias (`−2.7%` at d₁ = 8 s → `<0.2%` at d₁ = 30 s; d₁ ≥ 18 s for ≤1% loss).
+
+*Bottom — Pulsed-field-gradient DOSY sizing (`bpp_dste_led_diffusion.jxp`, CDCl₃, 25 °C):* Extracting exact Stejskal–Tanner b-values from the embedded pulse program (g = 30–270 mT/m) and auditing convection and eddy-current drift yields clean monoexponential decays for internal calibrants (EtOAc 88 Da, TMB 168 Da, stabilizer 341 Da; power-law `α = 0.63`, `R² = 0.986`, plus a `~2.5 kDa` PDMS polymer control), clearly separating monomer-scale (~230 Da), dimeric/low-oligomeric (~400 Da), and polymeric species in an unpurified fraction.
+
 For interactive visual inspection, `nmrtoolkit` also includes a desktop `PySide6` viewer (`nmr view`) supporting 1D overlays, 2D contour slicing across uniform and NUS-reconstructed maps, and non-destructive JSON display sessions.
 
 ## Workflow Overview
