@@ -1,16 +1,16 @@
 # LLM4NMR
 
-Agent-orchestrated NMR analysis framework and Python toolkits. LLM4NMR combines experimental records, reproducible 1D and 2D spectrum processing, internal-standard qNMR, chemical-shift prediction, and confidence-graded reporting to identify and quantify products, starting materials, equilibrium species, byproducts, and recurring unknowns—guiding synthesis, workup, and purification decisions.
+Agent-orchestrated NMR analysis framework and Python toolkits. LLM4NMR combines experimental records, reproducible 1D and 2D spectrum processing, internal-standard qNMR, chemical-shift prediction, and confidence-graded reporting to identify and quantify products, starting materials, byproducts, and recurring unknowns—guiding synthesis, workup, and purification decisions.
 
 > [!IMPORTANT]
-> **Scope & Agent Bootstrap**
+> **WORK IN PROGRESS — Scope & Agent Bootstrap**
 >
 > This repository provides the fetching, processing, measurement, and shift-prediction engines operated by an LLM coding agent alongside local workspace instructions and files (not a standalone app). Live Signals Notebook (`SignalsAPI`) and Gmail spectrometer fetching require external credentials and connector setup.
 
 
 ## Showcase
 
-Each example below traces the progression from raw spectrometer data or an unlabeled candidate structure to a quantitative or structural conclusion where routine manual/human inspection may be prone to error.
+Each example below traces the progression from raw spectrometer data or an unlabeled candidate structure to a quantitative or structural conclusion where routine manual inspection may be prone to error or take a long time.
 
 ### 1. 1D Processing & Multi-Component Mixture Assay
 
@@ -28,7 +28,7 @@ Each example below traces the progression from raw spectrometer data or an unlab
 
 <img src="Docs/assets/cap2b_crowded_voigt_sensitivity.png" alt="Progression from unfitted crowded 1D overlap in acidic CD3OD to shared-shim Voigt peak integrations and 4-panel sensitivity checks" width="860">
 
-*Crowded four-species qNMR overlap in acidic CD₃OD (500 MHz, lb = 0 Hz). Because acidic methanol deuterates **81%** of the isolated TMB aromatic protons (6.05 ppm)—which would inflate product mass ~5×—quantification requires integrating non-exchangeable TMB OMe at 3.734 ppm inside an unresolved cluster with Product N–CH₃ (3.729 ppm, 1.9 Hz split) and two CH₂OH triplets (3.707 and 3.665 ppm). Simultaneous shared-shim Voigt fitting (`nmrtoolkit.lineshape.fit_lineshape`, shared Gaussian width 0.82 Hz) converts the unfitted overlap (**left**) into individual peak integrations (**center**: **0.59 H** TMB OMe, **2.91 H** Product N–CH₃, and **1.98 / 2.03 H** CH₂OH; window RMS **0.0043**, SVD condition number **13.4**), cross-checked by the clean **3 : 2 : 2** product stoichiometry per **1.00 H** isolated ring CH (6.89 ppm), lb = 0.3 fitting (**0.59 H**), and the carrier CHCl₃ singlet from the TMB stock at 7.86 ppm (**0.60 H**). Compact sensitivity checks (**right**, local RMS over 3.69–3.75 ppm) confirm that swapped wide-bound starts recover the same minimum (**0.0032**), whereas shifted starts (**0.0362**), forcing TMB center by −0.40 Hz (+118% area, **0.0159**), or omitting the Gaussian shim (+14% area, **0.0047**) degrade the doublet valley or wings.*
+*Crowded four-species qNMR overlap in acidic CD₃OD (500 MHz, lb = 0 Hz). Because acidic methanol deuterates **81%** of the isolated TMB aromatic protons (6.05 ppm)—which would inflate product mass ~5×—quantification requires integrating non-exchangeable TMB OMe at 3.734 ppm inside an unresolved cluster with Product N–CH₃ (3.729 ppm, 1.9 Hz split) and two CH₂OH triplets (3.707 and 3.665 ppm). Simultaneous shared-shim Voigt fitting (`nmrtoolkit.lineshape.fit_lineshape`, shared Gaussian width 0.82 Hz) converts the unfitted overlap (**left**) into individual peak integrations (**center**: **0.59 H** TMB OMe, **2.91 H** Product N–CH₃, and **1.98 / 2.03 H** CH₂OH; window RMS **0.0043**), cross-checked by the clean **3 : 2 : 2** product stoichiometry per **1.00 H** isolated ring CH (6.89 ppm), lb = 0.3 fitting (**0.59 H**), and the carrier CHCl₃ singlet from the TMB stock at 7.86 ppm (**0.60 H**). Compact sensitivity checks (**right**, local RMS over 3.69–3.75 ppm) confirm that swapped wide-bound starts recover the same minimum (**0.0032**), whereas shifted starts (**0.0362**), forcing TMB center by −0.40 Hz (+118% area, **0.0159**), or omitting the Gaussian shim (+14% area, **0.0047**) degrade the doublet valley or wings.*
 
 ### 3. 2D NUS Reconstruction & Ring-Closure Elucidation
 
@@ -70,9 +70,7 @@ Beyond standard 1D and 2D recipes, an agent can compose custom relaxation and di
 
 <img src="Docs/assets/cap6_archive_retrospective_review.png" alt="Multi-vendor NMR screening examples showing confirmed parent and Dewar references, crude photoconversion, reconfirmed MeOH-DMAD adduct, de novo beta-enaminone assignment, and reassigned N-acyl beta-diketimine" width="860">
 
-*Automated format unification, solvent re-referencing, duplicate screening, and ML shift-pattern matching enable high-throughput review across hundreds of multi-vendor files (Bruker, Varian, JEOL, and JCAMP/Mnova). Representative pyrimidinone and Dewar photochemistry examples illustrate routine confirmation of purified parent and [2.2.0] Dewar scaffolds (**C1**, **C2**) and **69%** Dewar photoconversion on blank notebook entries (**C3**), alongside reconfirming a suspected MeOH–DMAD adduct (dimethyl 2-methoxymaleate) over the target [2.2.0] cycloadduct (**C4**), assigning an unknown alkoxide cleavage product de novo as a chelated (Z)-β-enaminone (**C5**), and reassigning a logged pentanamide to a ring-opened N-acyl β-diketimine (**C6**).*
-
-For interactive visual inspection, `nmrtoolkit` also includes a desktop viewer (`nmr view`) supporting 1D overlays, 2D contour slicing across uniform and NUS-reconstructed maps, and saved JSON display sessions.
+*Automated format unification, solvent re-referencing, duplicate screening, and ML shift-pattern matching enable "high" (relative to manual inspection)-throughput review across hundreds of multi-vendor files (Bruker, Varian, JEOL, and JCAMP/Mnova). Representative examples illustrate routine confirmation of purified scaffolds, suspected adducts, and re-assignment of species.*
 
 ## Workflow Overview
 
