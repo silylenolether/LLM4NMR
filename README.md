@@ -1,11 +1,11 @@
 # LLM4NMR
 
-Agent-orchestrated NMR analysis framework and Python toolkit for reaction mixtures, purification fractions, and commercial reagents. LLM4NMR combines experimental records, reproducible 1D and 2D spectrum processing, internal-standard qNMR, ML chemical-shift prediction, and confidence-graded reporting to identify and quantify products, starting materials, equilibrium species, byproducts, and recurring unknowns—guiding synthesis, workup, and purification decisions.
+Agent-orchestrated NMR analysis framework and Python toolkits. LLM4NMR combines experimental records, reproducible 1D and 2D spectrum processing, internal-standard qNMR, chemical-shift prediction, and confidence-graded reporting to identify and quantify products, starting materials, equilibrium species, byproducts, and recurring unknowns—guiding synthesis, workup, and purification decisions.
 
 > [!IMPORTANT]
 > **Scope & Agent Bootstrap**
 >
-> This repository provides the fetching, processing, measurement, and shift-prediction engines operated by an LLM coding agent alongside local workspace instructions (not a standalone app). Live Signals Notebook (`SignalsAPI`) and Gmail spectrometer fetching require external credentials and connector setup.
+> This repository provides the fetching, processing, measurement, and shift-prediction engines operated by an LLM coding agent alongside local workspace instructions and files (not a standalone app). Live Signals Notebook (`SignalsAPI`) and Gmail spectrometer fetching require external credentials and connector setup.
 
 
 ## Showcase
@@ -26,9 +26,9 @@ Each example below traces the progression from raw spectrometer data or an unlab
 
 *Crude TBS-protection mixture in CDCl₃. A generic valley-to-valley integral cut on the central tert-butyl peak undercounts product by **12%** (45.8 vs 52.1 µmol) due to elevated inter-peak valleys, clipped Lorentzian wings, and unmodeled ²⁹Si satellites between flanking silanol and disiloxane peaks, while integrating the raw CH₂OTBS triplet window at 3.61 ppm overcounts by **1.7%** (52.9 µmol) from the buried downfield ¹³C satellite of TMB OMe. Voigt + ²⁹Si deconvolution (52.7 µmol) and fixed parent-peak ¹³C satellite subtraction (52.6 µmol) bring both signals into close alignment with all four independent backbone resonances (**52.1 µmol** mean, **±1.0%**).*
 
-<img src="Docs/assets/cap2b_crowded_voigt_sensitivity.png" alt="Simultaneous shared-shim Voigt deconvolution of 4 crowded signals in CD3OD with residual and 4-panel sensitivity checks" width="860">
+<img src="Docs/assets/cap2b_crowded_voigt_sensitivity.png" alt="Progression from unfitted crowded 1D overlap in acidic CD3OD to shared-shim Voigt peak integrations and 4-panel sensitivity checks" width="860">
 
-*Crowded four-species qNMR overlap in acidic CD₃OD (500 MHz, lb = 0 Hz). Because acidic methanol deuterates **81%** of the isolated TMB aromatic protons (6.05 ppm)—which would inflate product mass ~5×—quantification relies on non-exchangeable TMB OMe at 3.734 ppm, separated by 1.9 Hz from Product N–CH₃ (3.729 ppm) alongside two CH₂OH triplets (3.707 and 3.665 ppm). Simultaneous shared-shim Voigt fitting (`nmrtoolkit.lineshape.fit_lineshape`, shared Gaussian width 0.82 Hz) resolves **0.59 H** TMB OMe, **2.91 H** Product N–CH₃, and **1.98 / 2.03 H** CH₂OH with flat residuals (normalized RMS **0.0066**, SVD condition number **13.4**). Sensitivity checks show that swapped wide-bound starts recover the same global minimum, whereas off-target initialization (+0.015 ppm), forcing TMB center by −0.40 Hz (+118% area), or omitting the Gaussian shim visibly degrades the doublet valley or wings; lb = 0.3 fitting (**0.59 H**) and the carrier CHCl₃ stock ratio (**0.60 H**) independently corroborate the scale.*
+*Crowded four-species qNMR overlap in acidic CD₃OD (500 MHz, lb = 0 Hz). Because acidic methanol deuterates **81%** of the isolated TMB aromatic protons (6.05 ppm)—which would inflate product mass ~5×—quantification requires integrating non-exchangeable TMB OMe at 3.734 ppm inside an unresolved cluster with Product N–CH₃ (3.729 ppm, 1.9 Hz split) and two CH₂OH triplets (3.707 and 3.665 ppm). Simultaneous shared-shim Voigt fitting (`nmrtoolkit.lineshape.fit_lineshape`, shared Gaussian width 0.82 Hz) converts the unfitted overlap (**left**) into individual peak integrations (**center**: **0.59 H** TMB OMe, **2.91 H** Product N–CH₃, and **1.98 / 2.03 H** CH₂OH; window RMS **0.0043**, SVD condition number **13.4**), cross-checked by the clean **3 : 2 : 2** product stoichiometry per **1.00 H** isolated ring CH (6.89 ppm), lb = 0.3 fitting (**0.59 H**), and the carrier CHCl₃ singlet from the TMB stock at 7.86 ppm (**0.60 H**). Compact sensitivity checks (**right**, local RMS over 3.69–3.75 ppm) confirm that swapped wide-bound starts recover the same minimum (**0.0032**), whereas shifted starts (**0.0362**), forcing TMB center by −0.40 Hz (+118% area, **0.0159**), or omitting the Gaussian shim (+14% area, **0.0047**) degrade the doublet valley or wings.*
 
 ### 3. 2D NUS Reconstruction & Ring-Closure Elucidation
 
@@ -38,11 +38,11 @@ Each example below traces the progression from raw spectrometer data or an unlab
 
 ### 4. ML Chemical-Shift Prediction & Mixture Accounting
 
-<img src="Docs/assets/cap4a_acetal_impurity_prediction.png" alt="Blank cyclic acetal impurity hypothesis through CSP5 and CASCADE prediction to verified 4-site 1H and 13C match" width="860">
+<img src="Docs/assets/cap4a_acetal_impurity_prediction.png" alt="Blank cyclic acetal impurity hypothesis through CSP5 and CASCADE prediction to tentative candidate match (motif supported)" width="860">
 
 <img src="Docs/assets/cap4_forward_prediction.png" alt="Blank structure hypothesis through CSP5 conformer and symmetry prediction to verified measured NMR match" width="860">
 
-*Starting from unlabeled 2D candidate structures, `nmrtoolkit predict` generates 3D conformers, runs isolated local `csp5` (¹H/¹³C) and `cascade` (¹³C) models, and maps predicted shifts onto canonical 2D depictions (retaining diastereotopic CH₂ splittings while averaging symmetry-equivalent sites)—resolving a recurring 0.5 wt% cyclic acetal impurity across all four diagnostic ring and ether ¹H/¹³C sites (**top**, including its 2:1 diastereomeric 5.08 / 5.00 ppm split) and confirming target protected ketone P at **0.01 ppm** ¹H MAE and **0.2 ppm** ¹³C MAE (**bottom**).*
+*Starting from unlabeled 2D candidate structures, `nmrtoolkit predict` generates 3D conformers, runs isolated local `csp5` (¹H/¹³C) and `cascade` (¹³C) models, and maps predicted shifts onto canonical 2D depictions (retaining diastereotopic CH₂ splittings while averaging symmetry-equivalent sites)—evaluating a recurring 0.5 wt% cyclic acetal impurity as a **tentative** candidate whose resolved ring and ether ¹H/¹³C shifts fit the motif (including its 2:1 diastereomeric 5.08 / 5.00 ppm split) while overlapped or unobserved CH₂ sites keep the exact structure tentative (**top**), in contrast to **supported** target protected ketone P matched across every site at **0.01 ppm** ¹H MAE and **0.2 ppm** ¹³C MAE (**bottom**).*
 
 Analyses conclude in a structured reaction summary leading with mass-first qNMR accounting, diagnostic evidence, and explicit four-tier assignment confidence (**Confirmed**, **Supported**, **Tentative**, **Unidentified**):
 
@@ -66,11 +66,11 @@ Beyond standard 1D and 2D recipes, an agent can compose custom relaxation and di
 
 *Bottom — Diffusion NMR (DOSY) molecular sizing (CDCl₃, 25 °C):* Fitting monoexponential signal attenuation across increasing gradient strengths (30–270 mT/m) against internal standards (EtOAc 88 Da, TMB 168 Da, stabilizer 341 Da; α = 0.63, R² = 0.986, plus a ~2.5 kDa PDMS control) separates monomer-scale (~230 Da), oligomeric (~400 Da), and polymeric species in an unpurified fraction.
 
-### 6. Large-Scale Retrospective Multi-Spectrum Audit
+### 6. Large-Scale Multi-Spectrum Screening
 
-<img src="Docs/assets/cap6_archive_retrospective_review.png" alt="Retrospective audit across 531 multi-vendor raw NMR files and 151 historical experiments showing aligned 1D stack and 4 confirmed vs reassigned species cards" width="860">
+<img src="Docs/assets/cap6_archive_retrospective_review.png" alt="Multi-vendor NMR screening examples showing confirmed parent and Dewar references, crude photoconversion, reconfirmed MeOH-DMAD adduct, de novo beta-enaminone assignment, and reassigned N-acyl beta-diketimine" width="860">
 
-*Retrospective audit across **531** multi-vendor files (Bruker, Varian, JEOL, and JCAMP/Mnova) and **296** reaction or fraction spectra spanning **151** historical pyrimidinone and Dewar photochemistry experiments. Automated format unification, solvent re-referencing, duplicate/nested-path screening (**21** file flags), and whole-pattern matching across **77** ML-predicted structures confirm **33** recurring reaction and reference species—recovering **69%** Dewar photoconversion on blank notebook entries (**C1**)—while screening **36** open or ruled-out hypotheses and reassigning **8** misidentified products, including a claimed [2.2.0] DMAD cycloadduct shown to be dimethyl 2-methoxymaleate (**C2**), a logged aldehyde shown to be a chelated (Z)-β-enaminone (**C3**), and a claimed pentanamide shown to be a ring-opened N-acyl β-diketimine (**C4**).*
+*Automated format unification, solvent re-referencing, duplicate screening, and ML shift-pattern matching enable high-throughput review across hundreds of multi-vendor files (Bruker, Varian, JEOL, and JCAMP/Mnova). Representative pyrimidinone and Dewar photochemistry examples illustrate routine confirmation of purified parent and [2.2.0] Dewar scaffolds (**C1**, **C2**) and **69%** Dewar photoconversion on blank notebook entries (**C3**), alongside reconfirming a suspected MeOH–DMAD adduct (dimethyl 2-methoxymaleate) over the target [2.2.0] cycloadduct (**C4**), assigning an unknown alkoxide cleavage product de novo as a chelated (Z)-β-enaminone (**C5**), and reassigning a logged pentanamide to a ring-opened N-acyl β-diketimine (**C6**).*
 
 For interactive visual inspection, `nmrtoolkit` also includes a desktop viewer (`nmr view`) supporting 1D overlays, 2D contour slicing across uniform and NUS-reconstructed maps, and saved JSON display sessions.
 
