@@ -52,6 +52,8 @@ APIKey.txt
 *.tsv
 *.pdf
 *.png
+!/Docs/assets/
+!/Docs/assets/*.png
 *.jpg
 *.jpeg
 *.log
