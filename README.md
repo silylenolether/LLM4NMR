@@ -5,12 +5,12 @@ Agent-orchestrated NMR analysis framework and Python toolkit for reaction mixtur
 > [!IMPORTANT]
 > **Scope & Agent Bootstrap**
 >
-> This repository provides the processing, measurement, ELN-retrieval, and shift-prediction engines operated by an LLM coding agent alongside local workspace instructions (not a standalone turn-key app). Live Signals Notebook (`SignalsAPI`) and Gmail spectrometer fetching require external credentials and connector setup.
-> - **Setup:** `.\Scripts\setup_nmr.ps1 -Python <python3.12> -Reports` (core + RDKit), plus `Scripts/shift_engines/setup_*.py` (`uv` on `PATH`) for isolated local predictors. Guides: [nmrtoolkit](Scripts/nmrtoolkit/README.md) · [SHIFT_PREDICTION](Docs/nmrtoolkit/SHIFT_PREDICTION.md) · [SignalsAPI](Scripts/SignalsAPI/README.md).
+> This repository provides the fetching, processing, measurement, and shift-prediction engines operated by an LLM coding agent alongside local workspace instructions (not a standalone app). Live Signals Notebook (`SignalsAPI`) and Gmail spectrometer fetching require external credentials and connector setup.
 
-## Capability Showcase
 
-Each example below traces the progression from raw spectrometer data or an unlabeled candidate structure to a quantitative or structural conclusion where routine manual inspection is prone to error.
+## Showcase
+
+Each example below traces the progression from raw spectrometer data or an unlabeled candidate structure to a quantitative or structural conclusion where routine manual/human inspection may be prone to error.
 
 ### 1. 1D Processing & Multi-Component Mixture Assay
 
@@ -22,9 +22,13 @@ Each example below traces the progression from raw spectrometer data or an unlab
 
 ### 2. Quantitative Overlap & Satellite Deconvolution
 
-<img src="Docs/assets/cap2_valley_cut_and_voigt.png" alt="Default middle-peak valley cut vs Voigt deconvolution and fixed TMB 13C satellite subtraction" width="860">
+<img src="Docs/assets/cap2_valley_cut_and_voigt.png" alt="Generic valley cut (−12%) and un-subtracted TMB 13C satellite (+1.7%) vs Voigt + 29Si deconvolution and fixed satellite subtraction" width="860">
 
-*Crude TBS-protection mixture in CDCl₃. A default valley-to-valley integral cut on the central tert-butyl peak undercounts product by ~9% due to elevated inter-peak valleys and clipped Lorentzian wings between flanking silanol and disiloxane peaks, while the product CH₂OTBS triplet at 3.61 ppm sits directly over the downfield ¹³C satellite of TMB OMe. Voigt peak deconvolution (with shared magnetic-field linewidth) and subtraction of the TMB ¹³C satellite fixed from the parent TMB peak bring all four independent product backbone resonances into **±1.0%** agreement (**11.27 mg, 52.1 µmol**, **71.8 wt%**).*
+*Crude TBS-protection mixture in CDCl₃. A generic valley-to-valley integral cut on the central tert-butyl peak undercounts product by **12%** (45.8 vs 52.1 µmol) due to elevated inter-peak valleys, clipped Lorentzian wings, and unmodeled ²⁹Si satellites between flanking silanol and disiloxane peaks, while integrating the raw CH₂OTBS triplet window at 3.61 ppm overcounts by **1.7%** (52.9 µmol) from the buried downfield ¹³C satellite of TMB OMe. Voigt + ²⁹Si deconvolution (52.7 µmol) and fixed parent-peak ¹³C satellite subtraction (52.6 µmol) bring both signals into close alignment with all four independent backbone resonances (**52.1 µmol** mean, **±1.0%**).*
+
+<img src="Docs/assets/cap2b_crowded_voigt_sensitivity.png" alt="Simultaneous shared-shim Voigt deconvolution of 4 crowded signals in CD3OD with residual and 4-panel sensitivity checks" width="860">
+
+*Crowded four-species qNMR overlap in acidic CD₃OD (500 MHz, lb = 0 Hz). Because acidic methanol deuterates **81%** of the isolated TMB aromatic protons (6.05 ppm)—which would inflate product mass ~5×—quantification relies on non-exchangeable TMB OMe at 3.734 ppm, separated by 1.9 Hz from Product N–CH₃ (3.729 ppm) alongside two CH₂OH triplets (3.707 and 3.665 ppm). Simultaneous shared-shim Voigt fitting (`nmrtoolkit.lineshape.fit_lineshape`, shared Gaussian width 0.82 Hz) resolves **0.59 H** TMB OMe, **2.91 H** Product N–CH₃, and **1.98 / 2.03 H** CH₂OH with flat residuals (normalized RMS **0.0066**, SVD condition number **13.4**). Sensitivity checks show that swapped wide-bound starts recover the same global minimum, whereas off-target initialization (+0.015 ppm), forcing TMB center by −0.40 Hz (+118% area), or omitting the Gaussian shim visibly degrades the doublet valley or wings; lb = 0.3 fitting (**0.59 H**) and the carrier CHCl₃ stock ratio (**0.60 H**) independently corroborate the scale.*
 
 ### 3. 2D NUS Reconstruction & Ring-Closure Elucidation
 
@@ -34,9 +38,11 @@ Each example below traces the progression from raw spectrometer data or an unlab
 
 ### 4. ML Chemical-Shift Prediction & Mixture Accounting
 
+<img src="Docs/assets/cap4a_acetal_impurity_prediction.png" alt="Blank cyclic acetal impurity hypothesis through CSP5 and CASCADE prediction to verified 4-site 1H and 13C match" width="860">
+
 <img src="Docs/assets/cap4_forward_prediction.png" alt="Blank structure hypothesis through CSP5 conformer and symmetry prediction to verified measured NMR match" width="860">
 
-*Starting from an unlabeled 2D candidate structure, `nmrtoolkit predict` generates 3D conformers, runs isolated local `csp5` (¹H/¹³C) and `cascade` (¹³C) models, and maps symmetry-averaged shifts onto a 2D structure depiction (**0.01 ppm** ¹H MAE and **0.2 ppm** ¹³C MAE on protected ketone P).*
+*Starting from unlabeled 2D candidate structures, `nmrtoolkit predict` generates 3D conformers, runs isolated local `csp5` (¹H/¹³C) and `cascade` (¹³C) models, and maps symmetry-averaged shifts onto canonical 2D depictions—resolving a recurring 0.5 wt% cyclic acetal impurity across all four diagnostic ring and ether ¹H/¹³C sites (**top**, including its 2:1 diastereomeric 5.08 / 5.00 ppm split) and confirming target protected ketone P at **0.01 ppm** ¹H MAE and **0.2 ppm** ¹³C MAE (**bottom**).*
 
 Analyses conclude in a structured reaction summary leading with mass-first qNMR accounting, diagnostic evidence, and explicit four-tier assignment confidence (**Confirmed**, **Supported**, **Tentative**, **Unidentified**):
 
@@ -59,6 +65,12 @@ Beyond standard 1D and 2D recipes, an agent can compose custom relaxation and di
 *Top — Same-tube T₁ saturation recovery & qNMR delay audit (TMB + CH₂Br₂ in CDCl₃, 500 MHz):* Increasing the recovery delay τ from 0.1 to 50 s restores full peak magnetization and integration, yielding site-specific T₁ values (**1.98 s** TMB OMe, **4.21 s** TMB ArH, **6.30 s** CH₂Br₂) and quantifying short-delay 45°-pulse ratio bias (−2.7% at d₁ = 8 s vs <0.2% at d₁ = 30 s; d₁ ≥ 18 s for ≤1% loss).
 
 *Bottom — Diffusion NMR (DOSY) molecular sizing (CDCl₃, 25 °C):* Fitting monoexponential signal attenuation across increasing gradient strengths (30–270 mT/m) against internal standards (EtOAc 88 Da, TMB 168 Da, stabilizer 341 Da; α = 0.63, R² = 0.986, plus a ~2.5 kDa PDMS control) separates monomer-scale (~230 Da), oligomeric (~400 Da), and polymeric species in an unpurified fraction.
+
+### 6. Large-Scale Retrospective Multi-Spectrum Audit
+
+<img src="Docs/assets/cap6_archive_retrospective_review.png" alt="Retrospective audit across 531 multi-vendor raw NMR files and 151 historical experiments showing aligned 1D stack and 4 confirmed vs reassigned species cards" width="860">
+
+*Retrospective audit across **531** multi-vendor files (Bruker, Varian, JEOL, and JCAMP/Mnova) and **296** reaction or fraction spectra spanning **151** historical pyrimidinone and Dewar photochemistry experiments. Automated format unification, solvent re-referencing, duplicate and mis-nested file screening (21 flags caught), and whole-pattern matching against 77 ML-predicted candidates establish a 31-species reference library—recovering **69%** Dewar photoconversion on blank notebook entries (**C1**)—while reassigning **8** misidentified products, including a claimed 77% [3.2.0] DMAD cycloadduct shown to be cis-dimethyl 2-methoxymaleate (**C2**, ¹³C MAE **0.5 ppm**), a logged aromatic aldehyde shown to be chelated (Z)-4-(phenylamino)pent-3-en-2-one (**C3**, ¹H MAE **0.03 ppm**), and a claimed 77% pentanamide cleavage product shown to be a retained-core ring-opened N-acyl β-diketimine (**C4**, 14 ¹³C signals).*
 
 For interactive visual inspection, `nmrtoolkit` also includes a desktop viewer (`nmr view`) supporting 1D overlays, 2D contour slicing across uniform and NUS-reconstructed maps, and saved JSON display sessions.
 
