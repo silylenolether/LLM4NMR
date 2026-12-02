@@ -113,6 +113,32 @@ Blind de novo assigner · Red-team challenger · Figure/report QA"]
 | `Scripts/SignalsAPI/` | Revvity Signals Notebook client, offline snapshot builder, and snapshot loader. |
 | `Scripts/nmrtoolkit_tests/`, `Scripts/SignalsAPI/tests/` | Portable offline test suites using synthetic and in-memory NMR and notebook fixtures. |
 | `Docs/nmrtoolkit/`, `Docs/assets/` | Processing and shift-prediction workflow guides, plus showcase figures. |
+| `Docs/AGENT_WORKFLOW.md` | Lab-neutral NMR analysis and reporting workflow guide for LLM agents. |
+
+## Setup
+
+Install the core toolkit with RDKit into `.venv` (64-bit Python 3.12; macOS wheels for RDKit/PyTorch require Apple Silicon `arm64`; if `uv` is on `PATH`, it provisions Python 3.12 automatically):
+
+```bash
+# macOS / Linux (with uv installed, even without system Python 3.12)
+uv run --no-project --python 3.12 Scripts/setup_nmr.py --reports
+
+# Or with an existing 64-bit Python 3.12
+python3 Scripts/setup_nmr.py --reports
+```
+
+```powershell
+# Windows
+.\Scripts\setup_nmr.ps1 -Python python -Reports
+```
+
+Optional local ML shift predictors (requires `uv` on `PATH`; `csp5` covers both ¹H and ¹³C; `cascade` and `magnet` are optional extras — see [SHIFT_PREDICTION.md](Docs/nmrtoolkit/SHIFT_PREDICTION.md)):
+
+```bash
+# macOS / Linux (.venv\Scripts\python.exe on Windows)
+.venv/bin/python Scripts/shift_engines/setup_csp5.py
+.venv/bin/python -m pytest -q Scripts/nmrtoolkit_tests
+```
 
 ## References
 

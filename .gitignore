@@ -35,6 +35,7 @@ APIKey.txt
 /Scripts/ask_codex.py
 
 # Project-specific validation, retrieved records, and downloaded references.
+/Docs/NMR_REFERENCE.md
 /Docs/nmrtoolkit/HSQC_VALIDATION.md
 /Docs/nmrtoolkit/hsqc_independent_review.md
 /Scripts/nmrtoolkit_validation/

@@ -26,8 +26,8 @@ REQUIREMENTS = [
 ]
 
 
-def install_windows_source():
-    """Use upstream prediction modules/weights directly. Native matchers require POSIX."""
+def install_pure_python_source(python):
+    """Use upstream prediction modules/weights directly without compiling native matchers."""
     package = f"csp5-{VERSION}"
     destination = ENV / package
     marker = destination / ".verified-source-sha256"
@@ -54,7 +54,10 @@ def install_windows_source():
                 if wanted and member.isfile():
                     source.extract(member, ENV, filter="data")
         marker.write_text(SOURCE_SHA256 + "\n")
-    pth = ENV / "Lib" / "site-packages" / "csp5_prediction_source.pth"
+    purelib = Path(subprocess.check_output(
+        [str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True
+    ).strip())
+    pth = purelib / "csp5_prediction_source.pth"
     pth.write_text(os.path.relpath(destination / "src", pth.parent) + "\n", encoding="utf-8")
 
 
@@ -68,10 +71,15 @@ def main():
     options = {"env": {**os.environ, "UV_CACHE_DIR": str(UV_CACHE)}, "check": True}
     if not python.is_file():
         subprocess.run([uv, "venv", "--python", sys.executable, str(ENV)], **options)
-    requirements = REQUIREMENTS if os.name == "nt" else [*REQUIREMENTS, f"csp5=={VERSION}"]
-    subprocess.run([uv, "pip", "install", "--python", str(python), *requirements], **options)
+    subprocess.run([uv, "pip", "install", "--python", str(python), *REQUIREMENTS], **options)
     if os.name == "nt":
-        install_windows_source()
+        install_pure_python_source(python)
+    else:
+        try:
+            subprocess.run([uv, "pip", "install", "--python", str(python), f"csp5=={VERSION}"], **options)
+        except subprocess.CalledProcessError:
+            print("PyPI csp5 build failed (likely no C compiler); falling back to verified pure-Python source.")
+            install_pure_python_source(python)
     subprocess.run([str(python), "-c", "from csp5 import __version__, predict_smiles; print(__version__)"], check=True)
     print(f"CSP5 prediction interpreter: {python}")
 
