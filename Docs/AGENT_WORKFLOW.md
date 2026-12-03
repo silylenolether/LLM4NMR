@@ -43,16 +43,15 @@ Use four explicit confidence tiers:
 - Prefer primary literature or trusted databases; verify exact compound and solvent and cite the identifier and page/spectrum number.
 
 ## 5. Unknowns, Quantification, and Comparisons
-
+(Optional)
 - Keep stable unknown labels across experiments; merge labels only with supporting evidence. Prioritize unknowns that recur, are substantial, or inform structure/yield decisions.
-- Isolated, uninformative features below ~2% of a main non-solvent reference may be left unlabeled.
-- When quantifying from integrated areas (with proton-count correction), state the basis (tube/fraction/batch, or proton equivalents when proton count is unknown) and report mass first when molecular weight and standard/total mass are known (e.g., `0.22 mg (0.72 µmol)`). Use one rounded value when variation is within ±5% of center; otherwise report a range.
+- When quantifying from integrated areas (with proton-count correction), state the basis (tube/fraction/batch, or proton equivalents when proton count is unknown). Use one rounded value when variation is within ±5% of center; otherwise report a range.
 
 ## 6. Reporting and Independent Review
 
 - Follow the user's preferred report template or example if provided in `Resources/` (or the repo's starter structure), keeping one main report per experiment combining same-tube 1D/2D evidence.
 - Lead with species, amounts, confidence, key evidence, and practical next steps. Default precision: ¹H two decimals, ¹³C one decimal, *J* one decimal.
 - Plot processed, labeled spectra on continuous chemical-shift axes (cropping only empty outer margins, never interior gaps). For multi-aliquot or time-course comparisons, include an amount table and normalized overlay on a declared shared area basis.
-- Include RDKit 2D structures with measured/tentative shifts labeled on the drawing for major species (roughly >5% of the largest non-solvent/non-excess species) and intended products.
+- Include RDKit 2D structures with measured/tentative shifts labeled on the drawing for major species (roughly >3% of the largest non-solvent/non-excess species) and intended products (except for trivial solvents/well-documented species).
 - End with concise sample history, integration backgrounds/overlap fits, and acquisition metadata; keep routine scripts and logs in supporting files.
-- For difficult or consequential assignments, run an independent review (e.g. a fresh subagent checking peak lists/2D data without prior bias) to surface contradictions or alternatives.
+- For difficult or consequential assignments, run an independent review (e.g. a fresh subagent checking peak lists/2D data without prior bias) to surface contradictions or alternatives. (with user permission)
