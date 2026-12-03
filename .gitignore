@@ -37,6 +37,7 @@ APIKey.txt
 # Project-specific validation, retrieved records, and downloaded references.
 /Docs/NMR_REFERENCE.md
 /Docs/nmrtoolkit/HSQC_VALIDATION.md
+/Docs/nmrtoolkit/NOAH_PROCESSING.md
 /Docs/nmrtoolkit/hsqc_independent_review.md
 /Scripts/nmrtoolkit_validation/
 /Scripts/SignalsAPI/output/
